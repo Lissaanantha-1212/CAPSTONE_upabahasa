@@ -1,16 +1,21 @@
 /**
- * MODUL PENJADWALAN - UPA BAHASA POLNES (FULL VERSION - REVISI ANTI-DUPLIKAT KELAS & ALUR BARU)
+ * MODUL PENJADWALAN - UPA BAHASA POLNES (FULL VERSION)
  * - Alur Upload: 1. Upload Excel (multi-sheet) -> 2. Auto-deteksi Program Studi (bisa diubah manual)
  * - Pilihan Semester berada di Panel Detail Kelas dan otomatis mengikuti jenjang Prodi (D4: 1-8, D3: 1-6)
+ * - Hapus per kelas di dalam Panel Detail (tidak menghapus kelas lain dalam antrean)
+ * - Validasi upload ulang cerdas per sheet/kelas (cek antrean, nama kelas di jadwal_log, & >=80% NIM di peserta_ujian)
  * - Validasi ketat ANTI-DUPLIKAT NAMA KELAS di jadwal_log (lintas tanggal, hari, sesi, lab, & mahasiswa)
  * - Validasi Kapasitas Lab (Maks 30), Validasi Lab & Sesi Terpakai, Pasangan Lab A/B
  * - Ubah Nama Kelas saat akan dikunci (contoh: 1A UPW -> 2A UPW)
- * - PDF Berita Acara Paten 1 Halaman
+ * - PDF Berita Acara 1 Halaman dengan kop surat lengkap & logo proporsional (tidak gepeng)
  */
 
 let uploadedMahasiswaList = [];
 let selectedKelasFilter = '';
 let activeDetailKelas = '';
+
+// Ambang irisan NIM untuk mendeteksi sheet yang sudah dijadwalkan (meski nama kelas dulu sempat di-rename)
+const AMBANG_NIM_SUDAH_TERJADWAL = 0.8;
 
 // Kamus singkatan prodi Polnes (keyword lebih spesifik diletakkan di atas agar tidak salah cocok)
 const KAMUS_PRODI_SINGKATAN = [
@@ -87,6 +92,20 @@ function normalisasiNamaKelasPadat(nama) {
   return String(nama || '').trim().toUpperCase().replace(/\s+/g, '');
 }
 
+function chunkArray(arr, size = 100) {
+  const result = [];
+  for (let i = 0; i < arr.length; i += size) {
+    result.push(arr.slice(i, i + size));
+  }
+  return result;
+}
+
+function isJadwalReguler(row) {
+  const jt = String(row?.jenis_tes || '').toUpperCase();
+  const st = String(row?.status || '').toUpperCase();
+  return !jt.includes('REMEDIAL') && !st.includes('REMEDIAL');
+}
+
 /**
  * Dropdown Semester (di Panel Detail bawah) otomatis mengikuti jenjang Prodi:
  * - Belum ada Prodi -> "-- Pilih Prodi Dulu --"
@@ -119,7 +138,7 @@ function updateOpsiSemesterDariProdi(prodiValue) {
   const maxSemester = isD4 ? 8 : 6;
   const previousVal = parseInt(selectSemester.value, 10);
 
-  let html = `<option value="">-- Pilih Semester (${isD4 ? 'D4: 1-8' : 'D3: 1-6'}) --</option>`;
+  let html = `<option value="">Pilih Sem (1-${maxSemester})</option>`;
   for (let s = 1; s <= maxSemester; s++) {
     const selected = (!Number.isNaN(previousVal) && previousVal === s) ? 'selected' : '';
     html += `<option value="${s}" ${selected}>Semester ${s}</option>`;
@@ -242,31 +261,108 @@ function parseMahasiswaDariWorksheet(worksheet, namaKelasSheet, prodiDefault) {
 }
 
 /**
- * Helper validasi apakah kelas / daftar NIM masih berada di antrean
+ * Helper validasi upload per sheet/kelas:
+ * 1. Belum ada di antrean_mahasiswa (berdasarkan nama kelas)
+ * 2. Belum ada di jadwal_log non-remedial (berdasarkan nama kelas)
+ * 3. Mayoritas / seluruh NIM (>= 80%) belum terdaftar di peserta_ujian non-remedial
+ *    -> Menangkap kasus kelas yang di-rename (contoh: 1A UPW -> 2A UPW)
+ * 4. Tidak ada NIM yang masih mengantre di antrean_mahasiswa
  */
-async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
+async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim, jadwalReguler, jadwalRegulerMap) {
+  // 1. Cek nama kelas di antrean
   const { data: antreanKelas, error: errAntrean } = await window.supabaseClient
     .from('antrean_mahasiswa')
     .select('id, nama_kelas, nim')
     .ilike('nama_kelas', namaKelasUpper);
 
-  if (!errAntrean && antreanKelas && antreanKelas.length > 0) {
+  if (errAntrean) throw errAntrean;
+  if (antreanKelas && antreanKelas.length > 0) {
     return {
       boleh: false,
-      pesan: `Kelas "${namaKelasUpper}" sudah ada di antrean (${antreanKelas.length} mahasiswa).`
+      pesan: `Sudah ada di antrean (${antreanKelas.length} mahasiswa).`
     };
   }
 
-  if (daftarNim.length > 0) {
-    const { data: antreanNim } = await window.supabaseClient
-      .from('antrean_mahasiswa')
-      .select('nim, nama_kelas')
-      .in('nim', daftarNim);
+  // 2. Cek nama kelas di jadwal_log (reguler)
+  const targetPadat = normalisasiNamaKelasPadat(namaKelasUpper);
+  const bentrokNamaKelas = jadwalReguler.find(j => {
+    const parts = String(j.nama_kelas || '')
+      .split(',')
+      .map(s => normalisasiNamaKelasPadat(s))
+      .filter(Boolean);
+    return parts.includes(targetPadat);
+  });
 
-    if (antreanNim && antreanNim.length > 0) {
+  if (bentrokNamaKelas) {
+    return {
+      boleh: false,
+      pesan: `Sudah dijadwalkan sebagai "${bentrokNamaKelas.nama_kelas}" (${bentrokNamaKelas.tanggal}, ${bentrokNamaKelas.ruang_lab}).`
+    };
+  }
+
+  // 3. Cek NIM di peserta_ujian (reguler) -> mendeteksi kelas yang di-rename saat dikunci
+  const uniqueNimList = [...new Set(daftarNim)];
+  if (uniqueNimList.length > 0 && jadwalRegulerMap.size > 0) {
+    const nimTerjadwalSet = new Set();
+    const frekuensiJadwal = new Map();
+
+    for (const chunk of chunkArray(uniqueNimList, 100)) {
+      const { data: pesertaCek, error: errPeserta } = await window.supabaseClient
+        .from('peserta_ujian')
+        .select('nim, jadwal_id')
+        .in('nim', chunk);
+
+      if (errPeserta) throw errPeserta;
+
+      (pesertaCek || []).forEach(p => {
+        if (!jadwalRegulerMap.has(p.jadwal_id)) return;
+        nimTerjadwalSet.add(String(p.nim).trim());
+        frekuensiJadwal.set(p.jadwal_id, (frekuensiJadwal.get(p.jadwal_id) || 0) + 1);
+      });
+    }
+
+    const rasioTerjadwal = nimTerjadwalSet.size / uniqueNimList.length;
+    if (rasioTerjadwal >= AMBANG_NIM_SUDAH_TERJADWAL) {
+      let topJadwalId = null;
+      let maxCount = 0;
+      frekuensiJadwal.forEach((cnt, jId) => {
+        if (cnt > maxCount) {
+          maxCount = cnt;
+          topJadwalId = jId;
+        }
+      });
+      const jadwalRef = jadwalRegulerMap.get(topJadwalId);
+      const labelKelasRef = jadwalRef ? `"${jadwalRef.nama_kelas}" (${jadwalRef.tanggal})` : 'jadwal sebelumnya';
+
       return {
         boleh: false,
-        pesan: `${antreanNim.length} mahasiswa di "${namaKelasUpper}" masih berada di antrean kelas "${antreanNim[0].nama_kelas}".`
+        pesan: `${nimTerjadwalSet.size}/${uniqueNimList.length} mahasiswa sudah dijadwalkan sebagai ${labelKelasRef}.`
+      };
+    }
+  }
+
+  // 4. Cek NIM yang masih berada di antrean_mahasiswa
+  if (uniqueNimList.length > 0) {
+    const nimAntre = [];
+    let kelasAntreContoh = '';
+
+    for (const chunk of chunkArray(uniqueNimList, 100)) {
+      const { data: antreanNim, error: errAntreanNim } = await window.supabaseClient
+        .from('antrean_mahasiswa')
+        .select('nim, nama_kelas')
+        .in('nim', chunk);
+
+      if (errAntreanNim) throw errAntreanNim;
+      if (antreanNim && antreanNim.length > 0) {
+        if (!kelasAntreContoh) kelasAntreContoh = antreanNim[0].nama_kelas;
+        antreanNim.forEach(a => nimAntre.push(a.nim));
+      }
+    }
+
+    if (nimAntre.length > 0) {
+      return {
+        boleh: false,
+        pesan: `${nimAntre.length} mahasiswa masih berada di antrean kelas "${kelasAntreContoh}".`
       };
     }
   }
@@ -277,7 +373,9 @@ async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
 /**
  * Handle Upload Excel Multi-Sheet:
  * 1. Upload file dulu -> sistem auto-deteksi Prodi dari nama file/sheet ke dropdown #selectProdi
- * 2. Jika tidak terdeteksi otomatis, fallback ke pilihan manual #selectProdi (bila sudah dipilih)
+ * 2. Tiap sheet diperiksa terhadap antrean_mahasiswa, jadwal_log, & peserta_ujian (NIM)
+ *    - Kelas yang sudah dijadwalkan / sudah di antrean otomatis dilewati
+ *    - Jika semua sheet dalam file sudah terjadwal/antre -> upload ditolak dengan ringkasan
  */
 async function handleExcelUpload(e) {
   const file = e.target.files[0];
@@ -323,6 +421,17 @@ async function handleExcelUpload(e) {
 
       updateOpsiSemesterDariProdi(prodiFinal);
 
+      // Ambil daftar jadwal reguler sekali untuk cek nama kelas & NIM peserta_ujian
+      const { data: semuaJadwalLog, error: errJadwal } = await window.supabaseClient
+        .from('jadwal_log')
+        .select('id, nama_kelas, jenis_tes, tanggal, sesi, ruang_lab, status')
+        .order('id', { ascending: false });
+
+      if (errJadwal) throw errJadwal;
+
+      const jadwalReguler = (semuaJadwalLog || []).filter(isJadwalReguler);
+      const jadwalRegulerMap = new Map(jadwalReguler.map(j => [j.id, j]));
+
       // 2. Baca seluruh sheet (tiap nama sheet menjadi nama kelas antrean)
       let totalMasuk = 0;
       let sheetBerhasil = [];
@@ -336,7 +445,12 @@ async function handleExcelUpload(e) {
         if (parsedMhs.length === 0) continue;
 
         const daftarNim = parsedMhs.map(m => m.nim);
-        const validasi = await validasiKelayakanUploadKelas(kelasDariSheet, daftarNim);
+        const validasi = await validasiKelayakanUploadKelas(
+          kelasDariSheet,
+          daftarNim,
+          jadwalReguler,
+          jadwalRegulerMap
+        );
         if (!validasi.boleh) {
           sheetDilewati.push(`• ${kelasDariSheet}: ${validasi.pesan}`);
           continue;
@@ -362,12 +476,24 @@ async function handleExcelUpload(e) {
         sheetBerhasil.push(`${kelasDariSheet} (${payload.length})`);
       }
 
+      if (totalMasuk === 0) {
+        let pesanTolak = `[DITOLAK] Tidak ada kelas baru yang diunggah dari file "${file.name}".`;
+        if (sheetDilewati.length > 0) {
+          pesanTolak += `\n\nSeluruh kelas pada file ini sudah berada di antrean atau sudah dijadwalkan:\n${sheetDilewati.join('\n')}`;
+        } else {
+          pesanTolak += `\n\nTidak ditemukan baris data mahasiswa yang valid pada file ini.`;
+        }
+        alert(pesanTolak);
+        resetInputFile();
+        return;
+      }
+
       let ringkasan = `Upload selesai!\nProgram Studi: ${prodiFinal}\nTotal Mahasiswa Masuk Antrean: ${totalMasuk}`;
       if (sheetBerhasil.length > 0) {
         ringkasan += `\n\nSheet Berhasil (${sheetBerhasil.length}):\n${sheetBerhasil.join(', ')}`;
       }
       if (sheetDilewati.length > 0) {
-        ringkasan += `\n\nSheet Dilewati:\n${sheetDilewati.join('\n')}`;
+        ringkasan += `\n\nSheet Dilewati (${sheetDilewati.length}):\n${sheetDilewati.join('\n')}`;
       }
 
       alert(ringkasan);
@@ -398,14 +524,15 @@ async function loadAntreanDariSupabase() {
     const kelasSet = [...new Set(uploadedMahasiswaList.map(m => m.nama_kelas))];
     if (!kelasSet.includes(selectedKelasFilter)) {
       selectedKelasFilter = kelasSet.length > 0 ? kelasSet[0] : '';
-      activeDetailKelas = '';
-      tutupDetailKelas();
+    }
+    if (activeDetailKelas && !kelasSet.includes(activeDetailKelas)) {
+      tutupDetailKelas(true);
     }
 
     const statusText = document.getElementById('antreanStatusText');
     if (statusText) {
       statusText.innerText = kelasSet.length > 0
-        ? `Terdapat ${kelasSet.length} kelas (${uploadedMahasiswaList.length} mahasiswa) dalam antrean. Klik tombol Detail untuk menjadwalkan.`
+        ? `Terdapat ${kelasSet.length} kelas (${uploadedMahasiswaList.length} mahasiswa) dalam antrean. Klik tombol Detail untuk menjadwalkan atau menghapus kelas tertentu.`
         : `Belum ada data mahasiswa dalam antrean. Silakan upload file Excel di atas.`;
     }
 
@@ -463,7 +590,7 @@ function renderListAntreanKelas() {
 
 /**
  * Saat tombol "Detail" di list kelas diklik:
- * - Membuka #detailKelasPanel dan mengisi judul
+ * - Membuka #detailKelasPanel dan mengisi judul + label tombol hapus kelas
  * - Mengisi input "Nama Kelas Jadwal" (bisa diubah misal 1A UPW -> 2A UPW)
  * - Mengisi dropdown Semester sesuai jenjang Prodi (#selectProdi di atas atau prodi milik kelas)
  */
@@ -473,8 +600,10 @@ function bukaDetailKelas(namaKelas) {
 
   const panel = document.getElementById('detailKelasPanel');
   const judul = document.getElementById('detailKelasJudul');
+  const labelHapus = document.getElementById('labelHapusKelasBtn');
   if (panel) panel.classList.remove('hidden');
   if (judul) judul.textContent = namaKelas;
+  if (labelHapus) labelHapus.textContent = `Hapus ${namaKelas}`;
 
   const inputKelasJadwal = document.getElementById('inputKelasJadwal');
   if (inputKelasJadwal) {
@@ -496,11 +625,13 @@ function bukaDetailKelas(namaKelas) {
   }
 }
 
-function tutupDetailKelas() {
+function tutupDetailKelas(skipRender = false) {
   activeDetailKelas = '';
   const panel = document.getElementById('detailKelasPanel');
   if (panel) panel.classList.add('hidden');
-  renderListAntreanKelas();
+  const labelHapus = document.getElementById('labelHapusKelasBtn');
+  if (labelHapus) labelHapus.textContent = 'Hapus Kelas Ini';
+  if (!skipRender) renderListAntreanKelas();
 }
 
 function filterKelas(namaKelas) {
@@ -542,6 +673,42 @@ function renderTabelAntrean() {
 function toggleSelectAllMhs(masterCheckbox) {
   const checkboxes = document.querySelectorAll('.mhs-checkbox');
   checkboxes.forEach(cb => cb.checked = masterCheckbox.checked);
+}
+
+/**
+ * HAPUS HANYA 1 KELAS YANG SEDANG DIBUKA DI PANEL DETAIL
+ * Kelas lain dalam antrean tetap aman dan tidak ikut terhapus
+ */
+async function hapusKelasAntreanSaatIni() {
+  const kelasTarget = activeDetailKelas || selectedKelasFilter;
+  const mhsKelas = uploadedMahasiswaList.filter(m => m.nama_kelas === kelasTarget);
+
+  if (!kelasTarget || mhsKelas.length === 0) {
+    alert('Pilih kelas yang ingin dihapus dengan menekan tombol Detail terlebih dahulu.');
+    return;
+  }
+
+  const konfirmasi = confirm(
+    `Yakin ingin menghapus kelas "${kelasTarget}" (${mhsKelas.length} mahasiswa) dari antrean?\n\n` +
+    `Kelas lain dalam antrean tidak akan ikut terhapus. Jika nanti kelas ini ingin dijadwalkan, Anda bisa meng-upload ulang file Excel-nya.`
+  );
+  if (!konfirmasi) return;
+
+  try {
+    const idsHapus = mhsKelas.map(m => m.id);
+    const { error } = await window.supabaseClient
+      .from('antrean_mahasiswa')
+      .delete()
+      .in('id', idsHapus);
+
+    if (error) throw error;
+
+    tutupDetailKelas(true);
+    alert(`Kelas "${kelasTarget}" (${idsHapus.length} mahasiswa) berhasil dihapus dari antrean.`);
+    await loadAntreanDariSupabase();
+  } catch (err) {
+    alert(`Gagal menghapus kelas "${kelasTarget}": ` + err.message);
+  }
 }
 
 /**
@@ -598,16 +765,12 @@ async function kunciSesiUjianKeSupabase() {
     // 1. VALIDASI KETAT ANTI-DUPLIKAT NAMA KELAS (lintas tanggal, hari, sesi, lab, jenis tes, & mahasiswa)
     const { data: semuaJadwalLog, error: errCekKelas } = await window.supabaseClient
       .from('jadwal_log')
-      .select('id, nama_kelas, jenis_tes, tanggal, sesi, ruang_lab, status')
+      .select('id, nama_kelas, jenis_tes, tanggal, sesi, ruang_lab, jumlah_mhs, status')
       .order('id', { ascending: false });
 
     if (errCekKelas) throw errCekKelas;
 
-    const jadwalReguler = (semuaJadwalLog || []).filter(j => {
-      const jt = String(j.jenis_tes || '').toUpperCase();
-      const st = String(j.status || '').toUpperCase();
-      return !jt.includes('REMEDIAL') && !st.includes('REMEDIAL');
-    });
+    const jadwalReguler = (semuaJadwalLog || []).filter(isJadwalReguler);
 
     const targetPadatList = kelasSimpan
       .split(',')
@@ -701,29 +864,12 @@ async function kunciSesiUjianKeSupabase() {
     if (inputKelasJadwal) inputKelasJadwal.value = '';
     alert(`Sesi ujian berhasil dikunci sebagai kelas "${kelasSimpan}"!`);
 
-    tutupDetailKelas();
+    tutupDetailKelas(true);
     await loadAntreanDariSupabase();
     await loadHistoriJadwalDariSupabase();
 
   } catch (err) {
     alert('Gagal mengunci sesi ujian: ' + err.message);
-  }
-}
-
-async function hapusAntreanSupabase() {
-  if (!confirm('Yakin ingin menghapus seluruh data yang ada di antrean saat ini?')) return;
-  try {
-    const { error } = await window.supabaseClient
-      .from('antrean_mahasiswa')
-      .delete()
-      .neq('id', 0);
-
-    if (error) throw error;
-    tutupDetailKelas();
-    alert('Antrean berhasil dibersihkan.');
-    await loadAntreanDariSupabase();
-  } catch (err) {
-    alert('Gagal menghapus antrean: ' + err.message);
   }
 }
 
@@ -786,7 +932,61 @@ async function hapusHistoriJadwal(id) {
   }
 }
 
-// --- GENERATE BERITA ACARA PDF (1 HALAMAN PENUH) ---
+/**
+ * Helper memuat logo POLNES secara asinkron dan mempertahankan rasio asli gambar
+ * agar tidak gepeng/tertekan saat dimasukkan ke PDF
+ */
+function muatLogoProporsional(sources = ['./img/polnes.png', './img/logo-polnes.png']) {
+  return new Promise((resolve) => {
+    let idx = 0;
+
+    const cobaBerikutnya = () => {
+      if (idx >= sources.length) {
+        resolve(null);
+        return;
+      }
+
+      const src = sources[idx++];
+      const img = new Image();
+
+      img.onload = () => {
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        if (!w || !h) {
+          cobaBerikutnya();
+          return;
+        }
+
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          resolve({
+            dataUrl: canvas.toDataURL('image/png'),
+            width: w,
+            height: h
+          });
+        } catch (err) {
+          // Fallback jika canvas terkendala (mis. dibuka lewat file://)
+          resolve({
+            dataUrl: src,
+            width: w,
+            height: h
+          });
+        }
+      };
+
+      img.onerror = () => cobaBerikutnya();
+      img.src = src;
+    };
+
+    cobaBerikutnya();
+  });
+}
+
+// --- GENERATE BERITA ACARA PDF (1 HALAMAN PENUH, KOP LENGKAP & LOGO PROPORSIONAL) ---
 async function bukaPreviewPDF(jadwalId) {
   try {
     const { data: jadwalData } = await window.supabaseClient
@@ -808,35 +1008,88 @@ async function bukaPreviewPDF(jadwalId) {
 
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF('p', 'mm', 'a4');
-    try { doc.addImage('./img/polnes.png', 'PNG', 15, 8, 16, 16); } catch(err) {}
+
+    // === 1. LOGO PROPORSIONAL (TIDAK GEPENG) ===
+    const logoInfo = await muatLogoProporsional();
+    const logoX = 16;
+    const logoAreaTop = 9;
+    const maxLogoW = 24;
+    const maxLogoH = 22.5;
+    let logoW = 0;
+
+    if (logoInfo) {
+      const ratio = logoInfo.width / logoInfo.height;
+      let logoH = maxLogoH;
+      logoW = logoH * ratio;
+
+      if (logoW > maxLogoW) {
+        logoW = maxLogoW;
+        logoH = logoW / ratio;
+      }
+
+      const logoY = logoAreaTop + (maxLogoH - logoH) / 2;
+      try {
+        doc.addImage(logoInfo.dataUrl, 'PNG', logoX, logoY, logoW, logoH);
+      } catch (err) {
+        logoW = 0;
+      }
+    }
+
+    // Pusatkan teks kop di area sebelah kanan logo (atau tengah halaman jika logo tidak termuat)
+    const textCenterX = logoW > 0 ? (logoX + logoW + 195) / 2 : 105;
+
+    // === 2. TEKS KOP SURAT LENGKAP ===
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10.5);
+    doc.text('KEMENTERIAN PENDIDIKAN, KEBUDAYAAN, RISET, DAN TEKNOLOGI', textCenterX, 12, { align: 'center' });
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.text('KEMENTERIAN PENDIDIKAN, KEBUDAYAAN, RISET, DAN TEKNOLOGI', 105, 10, { align: 'center' });
-    doc.setFontSize(11);
-    doc.text('POLITEKNIK NEGERI SAMARINDA', 105, 14, { align: 'center' });
-    doc.setFontSize(9);
-    doc.text('UNIT PENGELOLA AKADEMIK (UPA) BAHASA', 105, 18, { align: 'center' });
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.text('Jl. Cipto Mangunkusumo Kampus Gunung Lipan Samarinda 75131', 105, 22, { align: 'center' });
-    doc.setLineWidth(0.3);
-    doc.line(15, 24, 195, 24);
+    doc.setFontSize(12.5);
+    doc.text('POLITEKNIK NEGERI SAMARINDA', textCenterX, 17, { align: 'center' });
 
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.text('UPT. BAHASA', textCenterX, 21.8, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.text('Jalan Dr. Ciptomangunkusumo Kampus Gunung Panjang Samarinda', textCenterX, 25.8, { align: 'center' });
+    doc.text('Telepon : PABX (0541) 260588 - 260553 - 262018  FAX (0541) 260355', textCenterX, 29.0, { align: 'center' });
+    doc.text('Website: www.polnes.ac.id   Email : polnes@polnes.ac.id', textCenterX, 32.2, { align: 'center' });
+
+    // Garis ganda kop surat (rapi di bawah baris Website & Email)
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.7);
+    doc.line(15, 34.8, 195, 34.8);
+    doc.setLineWidth(0.2);
+    doc.line(15, 35.8, 195, 35.8);
+
+    // === 3. JUDUL BERITA ACARA ===
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.text('BERITA ACARA & DAFTAR HADIR PELAKSANAAN UJIAN', 105, 29, { align: 'center' });
+    doc.text('BERITA ACARA & DAFTAR HADIR PELAKSANAAN UJIAN', 105, 41.5, { align: 'center' });
     doc.setFontSize(8.5);
-    doc.text(`JENIS TES: ${jadwalData.jenis_tes.toUpperCase()}`, 105, 33, { align: 'center' });
+    doc.text(`JENIS TES: ${(jadwalData.jenis_tes || '').toUpperCase()}`, 105, 45.8, { align: 'center' });
 
+    // === 4. METADATA SESI (TITIK DUA RATA VERTIKAL) ===
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    const startY = 38;
-    doc.text(`Hari / Tanggal : ${jadwalData.tanggal}`, 20, startY);
-    doc.text(`Ruang Lab      : ${jadwalData.ruang_lab}`, 120, startY);
-    doc.text(`Waktu Sesi     : ${jadwalData.sesi}`, 20, startY + 4.5);
-    doc.text(`Kelas Peserta  : ${jadwalData.nama_kelas}`, 120, startY + 4.5);
+    const startY = 51.0;
 
+    doc.text('Hari / Tanggal', 15, startY);
+    doc.text(`: ${jadwalData.tanggal}`, 39, startY);
+
+    doc.text('Ruang Lab', 122, startY);
+    doc.text(`: ${jadwalData.ruang_lab}`, 145, startY);
+
+    doc.text('Waktu Sesi', 15, startY + 4.5);
+    doc.text(`: ${jadwalData.sesi}`, 39, startY + 4.5);
+
+    doc.text('Kelas Peserta', 122, startY + 4.5);
+    doc.text(`: ${jadwalData.nama_kelas}`, 145, startY + 4.5);
+
+    // === 5. TABEL DAFTAR HADIR ===
     const tableRows = pesertaData.map((p, index) => [
       index + 1, p.nim, p.nama, p.program_studi || '-', p.id_meja, ''
     ]);
@@ -845,6 +1098,7 @@ async function bukaPreviewPDF(jadwalId) {
     if (typeof autoTableFn === 'function') {
       doc.autoTable({
         startY: startY + 8,
+        margin: { left: 15, right: 15 },
         head: [['NO', 'NIM', 'NAMA MAHASISWA', 'PRODI', 'ID MEJA', 'TANDA TANGAN']],
         body: tableRows,
         theme: 'grid',
@@ -863,12 +1117,14 @@ async function bukaPreviewPDF(jadwalId) {
       throw new Error('Library autoTable tidak terdeteksi.');
     }
 
-    const finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 4 : startY + 45;
+    // === 6. TANDA TANGAN PENGAWAS ===
+    const finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 6 : startY + 45;
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    doc.text('Samarinda, ' + new Date().toLocaleDateString('id-ID'), 140, finalY);
-    doc.text('Pengawas Ujian,', 140, finalY + 3.5);
+    doc.text('Samarinda, ' + new Date().toLocaleDateString('id-ID'), 135, finalY);
+    doc.text('Pengawas Ujian,', 135, finalY + 4);
     doc.setFont('helvetica', 'bold');
-    doc.text('(_________________________)', 130, finalY + 16);
+    doc.text('(_________________________)', 130, finalY + 18);
 
     const pdfBlob = doc.output('blob');
     const pdfUrl = URL.createObjectURL(pdfBlob);
