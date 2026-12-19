@@ -5,7 +5,7 @@
  *  + SKOR HEADER ANTI-NOISE + FILTER STATUS NON-AKTIF / MENGUNDURKAN DIRI
  *  + VALIDASI KETAT ANTI-REUPLOAD & ANTI-DUPLIKAT + PDF LOGO PROPORSIONAL
  *  + DUKUNGAN FORMAT D4 TKI KIMIA / SMT ROMAWI / "KELAS : I / A" / D4 RJJ .xls
- *  + DUKUNGAN TEKNIK LISTRIK & FORMAT AGNOSTIK LINTAS PRODI)
+ *  + DUKUNGAN D3 & D4 TEKNIK LISTRIK + FORMAT AGNOSTIK LINTAS PRODI)
  */
 
 let uploadedMahasiswaList = [];
@@ -193,8 +193,17 @@ const PRODI_MAP = [
     kode: 'TL',
     jenjang: 'D3',
     value: 'D3 - TEKNIK LISTRIK',
+    variants: {
+      D3: 'D3 - TEKNIK LISTRIK',
+      D4: 'D4 - TEKNIK LISTRIK'
+    },
     aliases: [
+      'D3 - TEKNIK LISTRIK',
+      'D4 - TEKNIK LISTRIK',
       'D3 TEKNIK LISTRIK',
+      'D4 TEKNIK LISTRIK',
+      'S1 TERAPAN TEKNIK LISTRIK',
+      'S1-TERAPAN TEKNIK LISTRIK',
       'PRODI TEKNIK LISTRIK',
       'PROGRAM STUDI TEKNIK LISTRIK',
       'TEKNIK LISTRIK'
@@ -204,6 +213,7 @@ const PRODI_MAP = [
       'PRODI TEKNIK LISTRIK',
       'PROGRAM STUDI TEKNIK LISTRIK',
       'D3 TEKNIK LISTRIK',
+      'D4 TEKNIK LISTRIK',
       'LISTRIK',
       'TL'
     ]
@@ -332,6 +342,21 @@ function handleSelectFileClick() {
  * HELPER DETEKSI PRODI, HEADER TABEL, BATAS TABEL KETAT, & FILTER NON-AKTIF
  * ============================================================================ */
 
+function deteksiJenjangDariTeks(...sumber) {
+  const gabungan = sumber.map(s => normalisasiTeks(s).toUpperCase()).join(' ');
+  if (/\b(D4|D[\s\-]*IV|S1[\s\-]*TERAPAN|SARJANA\s+TERAPAN)\b/.test(gabungan)) return 'D4';
+  if (/\b(D3|D[\s\-]*III|AHLI\s+MADYA)\b/.test(gabungan)) return 'D3';
+  return '';
+}
+
+function resolveNilaiProdiDenganJenjang(entry, jenjangHint) {
+  if (!entry) return '';
+  if (entry.variants && jenjangHint && entry.variants[jenjangHint]) {
+    return entry.variants[jenjangHint];
+  }
+  return entry.value;
+}
+
 function cariEntryProdiDariTeks(teks) {
   const upper = normalisasiTeks(teks)
     .toUpperCase()
@@ -341,6 +366,7 @@ function cariEntryProdiDariTeks(teks) {
 
   for (const entry of PRODI_MAP) {
     if (upper === entry.value.toUpperCase()) return entry;
+    if (entry.variants && Object.values(entry.variants).some(v => upper === v.toUpperCase())) return entry;
     if (entry.aliases && entry.aliases.some(a => upper === a.toUpperCase())) return entry;
   }
 
@@ -373,6 +399,9 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     };
   }
 
+  const sheetSample = (workbook.SheetNames || []).slice(0, 3).join(' ');
+  const jenjangAwal = deteksiJenjangDariTeks(fileName, sheetSample);
+
   // 1. Pindai baris judul di hingga 3 sheet pertama yang berisi data
   let sheetTerpindai = 0;
   for (let s = 0; s < workbook.SheetNames.length && sheetTerpindai < 3; s++) {
@@ -387,7 +416,14 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
       const rowText = (rows[r] || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
       if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK/i.test(rowText)) {
         const found = cariEntryProdiDariTeks(rowText);
-        if (found) return { kode: found.kode, namaProdi: found.value, entry: found };
+        if (found) {
+          const jHint = deteksiJenjangDariTeks(rowText, fileName, sheetSample);
+          return {
+            kode: found.kode,
+            namaProdi: resolveNilaiProdiDenganJenjang(found, jHint),
+            entry: found
+          };
+        }
       }
     }
   }
@@ -395,12 +431,24 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
   // 2. Fallback nama file
   const fileClean = String(fileName || '').replace(/\.[^.]+$/, '');
   const foundByFile = cariEntryProdiDariTeks(fileClean);
-  if (foundByFile) return { kode: foundByFile.kode, namaProdi: foundByFile.value, entry: foundByFile };
+  if (foundByFile) {
+    return {
+      kode: foundByFile.kode,
+      namaProdi: resolveNilaiProdiDenganJenjang(foundByFile, jenjangAwal),
+      entry: foundByFile
+    };
+  }
 
   // 3. Fallback nama sheet (cek hingga 3 sheet pertama)
   for (let s = 0; s < Math.min(workbook.SheetNames.length, 3); s++) {
     const foundBySheet = cariEntryProdiDariTeks(workbook.SheetNames[s]);
-    if (foundBySheet) return { kode: foundBySheet.kode, namaProdi: foundBySheet.value, entry: foundBySheet };
+    if (foundBySheet) {
+      return {
+        kode: foundBySheet.kode,
+        namaProdi: resolveNilaiProdiDenganJenjang(foundBySheet, jenjangAwal),
+        entry: foundBySheet
+      };
+    }
   }
 
   return null;
@@ -417,6 +465,7 @@ function sinkronkanDropdownProdi(deteksiProdi) {
 
   const normKey = (s) => normalisasiTeks(s).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
   const options = Array.from(selectProdi.options);
+  const jenjangTarget = deteksiJenjangDariTeks(deteksiProdi.namaProdi);
 
   for (const val of kandidat) {
     const opt = options.find(o => o.value.toUpperCase() === val.toUpperCase());
@@ -438,11 +487,13 @@ function sinkronkanDropdownProdi(deteksiProdi) {
   }
 
   if (deteksiProdi.kode) {
-    const opt = options.find(o => {
+    const matchesKode = options.filter(o => {
       if (!o.value) return false;
       const entryOpt = cariEntryProdiDariTeks(o.value) || cariEntryProdiDariTeks(o.textContent);
       return entryOpt && entryOpt.kode === deteksiProdi.kode;
     });
+    const opt = (jenjangTarget && matchesKode.find(o => o.value.toUpperCase().startsWith(jenjangTarget)))
+      || matchesKode[0];
     if (opt) {
       selectProdi.value = opt.value;
       updateOpsiSemesterDariProdi(opt.value);
@@ -637,9 +688,6 @@ function cekKandidatBarisHeader(row) {
   return null;
 }
 
-/**
- * Menghitung batas kolom kiri-kanan tabel secara ketat (berhenti pada celah >= 2 kolom kosong).
- */
 function hitungBatasKolomTabel(rows, headerRowIdx, colInfo, worksheet) {
   const headerRow = rows[headerRowIdx] || [];
   const subRow = rows[headerRowIdx + 1] || [];
@@ -741,11 +789,6 @@ function deteksiBatasFooterTabel(row, header) {
   return false;
 }
 
-/**
- * Deteksi semua header tabel utama memakai skor (mencegah mini-tabel nyasar di luar tabel utama
- * baik di samping maupun di atas baris header), menjaga urutan atas-bawah multi-tabel,
- * dan membuang header duplikat tanpa baris mahasiswa (seperti sheet '6' D4 TRKBA).
- */
 function deteksiSemuaHeaderTabel(rows, worksheet) {
   const kandidat = [];
 
