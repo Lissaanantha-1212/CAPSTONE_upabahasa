@@ -4,7 +4,8 @@
  *  + MULTI-SHEET / MULTI-TABEL + PENGUNCIAN BATAS TABEL KETAT
  *  + SKOR HEADER ANTI-NOISE + FILTER STATUS NON-AKTIF / MENGUNDURKAN DIRI
  *  + VALIDASI KETAT ANTI-REUPLOAD & ANTI-DUPLIKAT + PDF LOGO PROPORSIONAL
- *  + DUKUNGAN FORMAT D4 TKI KIMIA / SMT ROMAWI / "KELAS : I / A" / D4 RJJ .xls)
+ *  + DUKUNGAN FORMAT D4 TKI KIMIA / SMT ROMAWI / "KELAS : I / A" / D4 RJJ .xls
+ *  + DUKUNGAN TEKNIK LISTRIK & FORMAT AGNOSTIK LINTAS PRODI)
  */
 
 let uploadedMahasiswaList = [];
@@ -192,7 +193,20 @@ const PRODI_MAP = [
     kode: 'TL',
     jenjang: 'D3',
     value: 'D3 - TEKNIK LISTRIK',
-    keywords: ['TEKNIK LISTRIK']
+    aliases: [
+      'D3 TEKNIK LISTRIK',
+      'PRODI TEKNIK LISTRIK',
+      'PROGRAM STUDI TEKNIK LISTRIK',
+      'TEKNIK LISTRIK'
+    ],
+    keywords: [
+      'TEKNIK LISTRIK',
+      'PRODI TEKNIK LISTRIK',
+      'PROGRAM STUDI TEKNIK LISTRIK',
+      'D3 TEKNIK LISTRIK',
+      'LISTRIK',
+      'TL'
+    ]
   },
   {
     kode: 'TRPE',
@@ -371,7 +385,7 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     const batasScan = Math.min(rows.length, 25);
     for (let r = 0; r < batasScan; r++) {
       const rowText = (rows[r] || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
-      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN/i.test(rowText)) {
+      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK/i.test(rowText)) {
         const found = cariEntryProdiDariTeks(rowText);
         if (found) return { kode: found.kode, namaProdi: found.value, entry: found };
       }
@@ -472,18 +486,13 @@ function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
   let hurufKelas = '';
   let semester = null;
 
-  // Pindai mundur dari baris terdekat di atas header tabel agar baris KELAS milik blok ini jadi prioritas
   for (let i = infoLines.length - 1; i >= 0; i--) {
     const line = infoLines[i];
 
     if (!hurufKelas || !semester) {
-      // Contoh: "KELAS : I / A", "KELAS : III / B", "KELAS : V/ A", "KLS : 3-A", "KELAS : II A"
       const mKlsSep = line.match(/\b(?:KELAS|KLS)\b\s*[:=\-]?\s*(?:SEMESTER|SMT|SEM)?\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4}|\d{1,2})\s*(?:[\/\-]\s*|\s+)([A-Z])(?!\.)\b/i);
-      // Contoh tanpa pemisah: "KELAS : 3A", "KELAS : IIA" (hindari memecah "KELAS : II" menjadi I + I)
       const mKlsNoSp = line.match(/\b(?:KELAS|KLS)\b\s*[:=\-]?\s*(?:(\d{1,2})([A-Z])|([IVX]{1,4})([A-HJ-UW-Z]))(?!\.)\b/i);
-      // Contoh: "SEMESTER 1A", "SEMESTER GANJIL 3B"
       const mSemKlsNum = line.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*(\d{1,2})\s*(?:[\/\-]\s*|\s+)?([A-Z])(?!\.)\b/i);
-      // Contoh: "SEMESTER GANJIL III B", "SEMESTER I / A" (huruf tanpa pemisah mengecualikan I/V/X agar "III" tidak terpecah)
       const mSemKlsRom = line.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4})\s*(?:[\/\-]\s*|\s+)?([A-HJ-UW-Z])(?!\.)\b/i);
 
       if (mKlsSep) {
@@ -523,7 +532,6 @@ function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
     }
   }
 
-  // Deteksi semester dari nama sheet ("1", "3A", "8ABC (3)", "SMT I", "SMT III", "SEM V", dll.)
   const sheetStr = String(sheetName || '');
   const mSheetAngka = sheetStr.match(/^\s*(\d{1,2})/);
   const mSheetSmt = sheetStr.match(/^\s*(?:SMT|SEM|SEMESTER)\.?\s*([IVX]{1,4}|\d{1,2})\b/i);
@@ -533,7 +541,6 @@ function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
     semester = parseSemesterToken(mSheetSmt[1]);
   }
 
-  // Fallback deteksi semester dari gabungan teks header blok
   if (!semester) {
     const mSemNum = infoText.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*(\d{1,2})\b/i);
     const mSemRoman = infoText.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4})\b/i);
@@ -598,7 +605,7 @@ function isSelHeaderNama(teksUpper) {
 }
 
 function isSelHeaderNim(teksUpper) {
-  return /^(NIM|NPM|NO\.?\s*INDUK(\s*MAHASISWA)?|NOMOR\s*INDUK(\s*MAHASISWA)?)$/.test(teksUpper);
+  return /^(NIM|NPM|NIRM|NO\.?\s*INDUK(\s*MAHASISWA)?|NOMOR\s*INDUK(\s*MAHASISWA)?|NO\.?\s*MHS|NIM\s*\/?\s*NIRM)$/.test(teksUpper);
 }
 
 function isSelHeaderNo(teksUpper) {
@@ -620,7 +627,7 @@ function cekKandidatBarisHeader(row) {
     else if (colNo === -1 && isSelHeaderNo(t)) colNo = c;
   }
 
-  if (colNama !== -1 && colNim !== -1 && colNama !== colNim && Math.abs(colNama - colNim) <= 6) {
+  if (colNama !== -1 && colNim !== -1 && colNama !== colNim && Math.abs(colNama - colNim) <= 8) {
     return {
       colNo: colNo !== -1 && colNo < Math.min(colNama, colNim) ? colNo : -1,
       colNama,
@@ -693,7 +700,7 @@ function isBarisMahasiswaValid(row, colNama, colNim) {
   const namaUpper = namaClean.toUpperCase();
   if (
     isSelHeaderNama(namaUpper) ||
-    /^(KETUA\s*KELAS|WALI\s*KELAS|KAPRODI|DOSEN|PENGASUH|MATA\s*KULIAH|KETERANGAN|CATATAN|TOTAL|JUMLAH|NIM)$/.test(namaUpper)
+    /^(KETUA\s*KELAS|WALI\s*KELAS|KAPRODI|DOSEN|PENGASUH|MATA\s*KULIAH|KETERANGAN|CATATAN|TOTAL|JUMLAH|NIM|NIRM)$/.test(namaUpper)
   ) {
     return false;
   }
@@ -784,12 +791,10 @@ function deteksiSemuaHeaderTabel(rows, worksheet) {
 
   if (!primary) return [];
 
-  // Ambil seluruh header yang seporos kolom dengan tabel utama (di atas & di bawah primary)
   const aligned = kandidat
     .filter(h => Math.abs(h.colNama - primary.colNama) <= 3 && Math.abs(h.colNim - primary.colNim) <= 3)
     .sort((a, b) => a.rowIdx - b.rowIdx);
 
-  // Buang header duplikat yang tidak memiliki baris mahasiswa valid sebelum header berikutnya
   const hasil = [];
   for (const h of aligned) {
     if (hasil.length === 0) {
@@ -808,7 +813,6 @@ function deteksiSemuaHeaderTabel(rows, worksheet) {
     hasil.push(h);
   }
 
-  // Pastikan setiap header yang tersisa benar-benar punya minimal 1 mahasiswa valid di bawahnya
   return hasil.filter((h, i) => {
     const endRow = i + 1 < hasil.length ? hasil[i + 1].rowIdx : rows.length;
     for (let r = h.rowIdx + 1; r < endRow; r++) {
@@ -824,18 +828,13 @@ function bersihkanTeksTemplateKeterangan(teks) {
     .replace(/\bmateri\s*:?.*$/i, '')
     .replace(/\bpengasuh\s*:?.*$/i, '')
     .replace(/\bparaf\s*:?.*$/i, '')
-    .replace(/\babsen\s*:?\s*a\s*=.*$/i, '') // mendukung "Absen A=..." tanpa titik dua (format D4 RJJ)
+    .replace(/\babsen\s*:?\s*a\s*=.*$/i, '')
     .replace(/[….]+/g, ' ')
     .replace(/_+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-/**
- * Filter status non-aktif universal (termasuk typo "Mengudurkan Diri", DO, cuti, keluar, pindah, dll.)
- * Hanya memindai sel di dalam batas kolom [header.colStart .. header.colEnd].
- * Catatan: warna latar / warna teks sel TIDAK difilter (tetap diambil).
- */
 function cekStatusNonAktifMahasiswa(row, header, worksheet, rowIdx) {
   if (!row) return null;
 
@@ -950,7 +949,6 @@ function splitDaftarKelas(namaKelasStr) {
 }
 
 async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
-  // 1. Cek apakah kelas masih di antrean_mahasiswa
   const { data: antreanKelas, error: errAntrean } = await window.supabaseClient
     .from('antrean_mahasiswa')
     .select('id, nama_kelas, nim')
@@ -963,7 +961,6 @@ async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
     };
   }
 
-  // 2. Cek apakah NIM masih berada di antrean kelas lain
   if (daftarNim.length > 0) {
     const { data: antreanNim } = await window.supabaseClient
       .from('antrean_mahasiswa')
@@ -978,7 +975,6 @@ async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
     }
   }
 
-  // 3. Cek histori jadwal_log berdasarkan nama kelas persis (mendukung daftar dipisah koma)
   const { data: semuaJadwal, error: errJadwal } = await window.supabaseClient
     .from('jadwal_log')
     .select('id, jenis_tes, tanggal, sesi, nama_kelas, status')
@@ -990,7 +986,6 @@ async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
     splitDaftarKelas(j.nama_kelas).includes(namaKelasUpper)
   );
 
-  // 4. Cek juga berdasarkan >=80% NIM sudah ada di peserta_ujian pada jadwal yang sama
   let jadwalCocokNim = [];
   if (daftarNim.length > 0) {
     const { data: pesertaExisting } = await window.supabaseClient
@@ -1028,7 +1023,6 @@ async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
     return { boleh: true };
   }
 
-  // 5. Jika sudah pernah dijadwalkan, pastikan skor sudah masuk Rekapan
   const jadwalTerakhir = semuaJadwalTerkait[0];
   const jenisTesTerakhir = String(jadwalTerakhir.jenis_tes || '').toUpperCase();
   const statusJadwal = String(jadwalTerakhir.status || '').toUpperCase();
@@ -1186,7 +1180,6 @@ async function handleExcelUpload(e) {
         return;
       }
 
-      // Cek NIM ganda lintas kelas dalam file yang sama (sebagai catatan admin)
       const petaNimKelas = new Map();
       const duplikatLintasKelas = [];
       for (const kls of hasilKelasList) {
@@ -1358,7 +1351,6 @@ async function loadAntreanDariSupabase() {
       selectedKelasFilter = '';
       sembunyikanPanelDetailKelas();
     } else if (!selectedKelasFilter && !cariPanelDetailKelas() && !activeDetailPanelEl) {
-      // Fallback khusus bila HTML tidak memakai panel tersembunyi (tabel selalu tampil inline)
       selectedKelasFilter = kelasSet[0];
     }
 
@@ -1370,10 +1362,6 @@ async function loadAntreanDariSupabase() {
   }
 }
 
-/**
- * Menampilkan daftar antrean per kelas dalam bentuk baris/list lengkap + tombol Detail & Hapus
- * (sama persis seperti tampilan UPW & TRKBG).
- */
 function renderListAntreanKelas() {
   const container = document.getElementById('filterKelasContainer');
   const statusText = document.getElementById('antreanStatusText');
@@ -1443,7 +1431,6 @@ function renderListAntreanKelas() {
   container.innerHTML = `<div class="w-full space-y-2.5">${rowsHtml}</div>`;
 }
 
-// Alias kompatibilitas jika ada pemanggilan lama di HTML
 function renderFilterKelasButtons() {
   renderListAntreanKelas();
 }
@@ -1508,7 +1495,6 @@ function renderTabelAntrean() {
     return;
   }
 
-  // Pastikan checkbox "pilih semua" kembali tercentang saat membuka kelas baru
   const masterCb = document.querySelector('thead input[type="checkbox"]');
   if (masterCb) masterCb.checked = true;
 
@@ -1603,7 +1589,6 @@ async function kunciSesiUjianKeSupabase() {
     : kelasBawaan.toUpperCase();
 
   try {
-    // 1. Cek anti-duplikat nama kelas lintas tanggal/sesi/lab di jadwal_log
     const { data: seluruhJadwal, error: allErr } = await window.supabaseClient
       .from('jadwal_log')
       .select('*');
@@ -1619,7 +1604,6 @@ async function kunciSesiUjianKeSupabase() {
       return;
     }
 
-    // 2. Cek bentrok Lab & Sesi pada tanggal yang sama
     const sesiAktifList = (seluruhJadwal || []).filter(
       s => s.tanggal === tanggal && s.sesi === sesi
     );
@@ -1630,7 +1614,6 @@ async function kunciSesiUjianKeSupabase() {
       return;
     }
 
-    // 3. Aturan pasangan lab: Lab A & Lab B tidak boleh sama-sama 30 penuh
     const labLain = sesiAktifList.find(s => s.ruang_lab !== ruangLabDipilih);
     if (labLain && labLain.jumlah_mhs === 30 && jumlahDipilih === 30) {
       alert(`[DITOLAK] Aturan UPA Bahasa: Lab pasangan (${labLain.ruang_lab}) sudah berisi 30 mahasiswa penuh. Lab ${ruangLabDipilih} tidak boleh sama-sama 30 orang penuh di sesi yang sama!`);
