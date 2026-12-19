@@ -4,7 +4,7 @@
  *  + MULTI-SHEET / MULTI-TABEL + PENGUNCIAN BATAS TABEL KETAT
  *  + SKOR HEADER ANTI-NOISE + FILTER STATUS NON-AKTIF / MENGUNDURKAN DIRI
  *  + VALIDASI KETAT ANTI-REUPLOAD & ANTI-DUPLIKAT + PDF LOGO PROPORSIONAL
- *  + DUKUNGAN FORMAT D4 TKI KIMIA / SMT ROMAWI / "KELAS : I / A")
+ *  + DUKUNGAN FORMAT D4 TKI KIMIA / SMT ROMAWI / "KELAS : I / A" / D4 RJJ .xls)
  */
 
 let uploadedMahasiswaList = [];
@@ -523,7 +523,7 @@ function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
     }
   }
 
-  // Deteksi semester dari nama sheet ("1", "3A", "SMT I", "SMT III", "SEM V", dll.)
+  // Deteksi semester dari nama sheet ("1", "3A", "8ABC (3)", "SMT I", "SMT III", "SEM V", dll.)
   const sheetStr = String(sheetName || '');
   const mSheetAngka = sheetStr.match(/^\s*(\d{1,2})/);
   const mSheetSmt = sheetStr.match(/^\s*(?:SMT|SEM|SEMESTER)\.?\s*([IVX]{1,4}|\d{1,2})\b/i);
@@ -824,7 +824,7 @@ function bersihkanTeksTemplateKeterangan(teks) {
     .replace(/\bmateri\s*:?.*$/i, '')
     .replace(/\bpengasuh\s*:?.*$/i, '')
     .replace(/\bparaf\s*:?.*$/i, '')
-    .replace(/\babsen\s*:\s*a\s*=.*$/i, '')
+    .replace(/\babsen\s*:?\s*a\s*=.*$/i, '') // mendukung "Absen A=..." tanpa titik dua (format D4 RJJ)
     .replace(/[….]+/g, ' ')
     .replace(/_+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -834,6 +834,7 @@ function bersihkanTeksTemplateKeterangan(teks) {
 /**
  * Filter status non-aktif universal (termasuk typo "Mengudurkan Diri", DO, cuti, keluar, pindah, dll.)
  * Hanya memindai sel di dalam batas kolom [header.colStart .. header.colEnd].
+ * Catatan: warna latar / warna teks sel TIDAK difilter (tetap diambil).
  */
 function cekStatusNonAktifMahasiswa(row, header, worksheet, rowIdx) {
   if (!row) return null;
