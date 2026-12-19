@@ -3,7 +3,8 @@
  * (FULL VERSION UTUH: LIST ANTREAN + PANEL DETAIL NAMA MAHASISWA
  *  + MULTI-SHEET / MULTI-TABEL + PENGUNCIAN BATAS TABEL KETAT
  *  + SKOR HEADER ANTI-NOISE + FILTER STATUS NON-AKTIF / MENGUNDURKAN DIRI
- *  + VALIDASI KETAT ANTI-REUPLOAD & ANTI-DUPLIKAT + PDF LOGO PROPORSIONAL)
+ *  + VALIDASI KETAT ANTI-REUPLOAD & ANTI-DUPLIKAT + PDF LOGO PROPORSIONAL
+ *  + DUKUNGAN FORMAT D4 TKI KIMIA / SMT ROMAWI / "KELAS : I / A")
  */
 
 let uploadedMahasiswaList = [];
@@ -152,7 +153,22 @@ const PRODI_MAP = [
     kode: 'TKI',
     jenjang: 'D4',
     value: 'D4 - TEKNOLOGI KIMIA INDUSTRI',
-    keywords: ['TEKNOLOGI KIMIA INDUSTRI', 'KIMIA INDUSTRI', 'TKI']
+    aliases: [
+      'S1-TERAPAN TEKNOLOGI KIMIA INDUSTRI',
+      'S1 TERAPAN TEKNOLOGI KIMIA INDUSTRI',
+      'D4 - TKI',
+      'D4 - TKI KIMIA',
+      'D4 TEKNOLOGI KIMIA INDUSTRI'
+    ],
+    keywords: [
+      'TEKNOLOGI KIMIA INDUSTRI',
+      'S1-TERAPAN TEKNOLOGI KIMIA INDUSTRI',
+      'S1 TERAPAN TEKNOLOGI KIMIA INDUSTRI',
+      'KIMIA INDUSTRI',
+      'TKI KIMIA',
+      'D4 TKI',
+      'TKI'
+    ]
   },
   {
     kode: 'PPM',
@@ -343,14 +359,19 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     };
   }
 
-  // 1. Pindai baris judul di 3 sheet pertama
-  for (let s = 0; s < Math.min(workbook.SheetNames.length, 3); s++) {
+  // 1. Pindai baris judul di hingga 3 sheet pertama yang berisi data
+  let sheetTerpindai = 0;
+  for (let s = 0; s < workbook.SheetNames.length && sheetTerpindai < 3; s++) {
     const ws = workbook.Sheets[workbook.SheetNames[s]];
+    if (!ws) continue;
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-    const batasScan = Math.min(rows.length, 15);
+    if (!rows || rows.length === 0) continue;
+    sheetTerpindai++;
+
+    const batasScan = Math.min(rows.length, 25);
     for (let r = 0; r < batasScan; r++) {
       const rowText = (rows[r] || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
-      if (/PROGRAM\s*STUDI|PRODI|JURUSAN/i.test(rowText)) {
+      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN/i.test(rowText)) {
         const found = cariEntryProdiDariTeks(rowText);
         if (found) return { kode: found.kode, namaProdi: found.value, entry: found };
       }
@@ -362,9 +383,9 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
   const foundByFile = cariEntryProdiDariTeks(fileClean);
   if (foundByFile) return { kode: foundByFile.kode, namaProdi: foundByFile.value, entry: foundByFile };
 
-  // 3. Fallback nama sheet pertama
-  if (workbook.SheetNames.length > 0) {
-    const foundBySheet = cariEntryProdiDariTeks(workbook.SheetNames[0]);
+  // 3. Fallback nama sheet (cek hingga 3 sheet pertama)
+  for (let s = 0; s < Math.min(workbook.SheetNames.length, 3); s++) {
+    const foundBySheet = cariEntryProdiDariTeks(workbook.SheetNames[s]);
     if (foundBySheet) return { kode: foundBySheet.kode, namaProdi: foundBySheet.value, entry: foundBySheet };
   }
 
@@ -380,13 +401,37 @@ function sinkronkanDropdownProdi(deteksiProdi) {
     kandidat.push(...deteksiProdi.entry.aliases);
   }
 
+  const normKey = (s) => normalisasiTeks(s).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
   const options = Array.from(selectProdi.options);
+
   for (const val of kandidat) {
     const opt = options.find(o => o.value.toUpperCase() === val.toUpperCase());
     if (opt) {
       selectProdi.value = opt.value;
       updateOpsiSemesterDariProdi(opt.value);
       return;
+    }
+  }
+
+  for (const val of kandidat) {
+    const targetNorm = normKey(val);
+    const opt = options.find(o => o.value && normKey(o.value) === targetNorm);
+    if (opt) {
+      selectProdi.value = opt.value;
+      updateOpsiSemesterDariProdi(opt.value);
+      return;
+    }
+  }
+
+  if (deteksiProdi.kode) {
+    const opt = options.find(o => {
+      if (!o.value) return false;
+      const entryOpt = cariEntryProdiDariTeks(o.value) || cariEntryProdiDariTeks(o.textContent);
+      return entryOpt && entryOpt.kode === deteksiProdi.kode;
+    });
+    if (opt) {
+      selectProdi.value = opt.value;
+      updateOpsiSemesterDariProdi(opt.value);
     }
   }
 }
@@ -404,40 +449,118 @@ function romanToInt(roman) {
   return total > 0 && total <= 14 ? total : null;
 }
 
+function parseSemesterToken(token) {
+  const t = normalisasiTeks(token).toUpperCase();
+  if (!t) return null;
+  if (/^\d{1,2}$/.test(t)) {
+    const n = parseInt(t, 10);
+    return n >= 1 && n <= 14 ? n : null;
+  }
+  return romanToInt(t);
+}
+
 function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
-  let infoText = '';
+  const infoLines = [];
   for (let r = Math.max(0, startRowIdx); r < Math.min(rows.length, endRowIdx); r++) {
     const joined = (rows[r] || []).slice(0, 18).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
-    if (/SEMESTER|KELAS|DAFTAR\s+HADIR/i.test(joined)) {
-      infoText += ' ' + joined;
+    if (/SEMESTER|\bSMT\b|\bSEM\b|KELAS|\bKLS\b|DAFTAR\s+HADIR/i.test(joined)) {
+      infoLines.push(joined);
     }
   }
-  infoText = infoText.replace(/\s+/g, ' ').trim();
+  const infoText = infoLines.join(' ').replace(/\s+/g, ' ').trim();
 
   let hurufKelas = '';
-  const mKelas = infoText.match(/SEMESTER\s+(?:GANJIL|GENAP)?\s*(?:[IVX]+|\d+)\s*([A-Z])\b/i);
-  if (mKelas) hurufKelas = mKelas[1].toUpperCase();
-
   let semester = null;
-  const mSheetAngka = String(sheetName || '').match(/^\s*(\d{1,2})/);
+
+  // Pindai mundur dari baris terdekat di atas header tabel agar baris KELAS milik blok ini jadi prioritas
+  for (let i = infoLines.length - 1; i >= 0; i--) {
+    const line = infoLines[i];
+
+    if (!hurufKelas || !semester) {
+      // Contoh: "KELAS : I / A", "KELAS : III / B", "KELAS : V/ A", "KLS : 3-A", "KELAS : II A"
+      const mKlsSep = line.match(/\b(?:KELAS|KLS)\b\s*[:=\-]?\s*(?:SEMESTER|SMT|SEM)?\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4}|\d{1,2})\s*(?:[\/\-]\s*|\s+)([A-Z])(?!\.)\b/i);
+      // Contoh tanpa pemisah: "KELAS : 3A", "KELAS : IIA" (hindari memecah "KELAS : II" menjadi I + I)
+      const mKlsNoSp = line.match(/\b(?:KELAS|KLS)\b\s*[:=\-]?\s*(?:(\d{1,2})([A-Z])|([IVX]{1,4})([A-HJ-UW-Z]))(?!\.)\b/i);
+      // Contoh: "SEMESTER 1A", "SEMESTER GANJIL 3B"
+      const mSemKlsNum = line.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*(\d{1,2})\s*(?:[\/\-]\s*|\s+)?([A-Z])(?!\.)\b/i);
+      // Contoh: "SEMESTER GANJIL III B", "SEMESTER I / A" (huruf tanpa pemisah mengecualikan I/V/X agar "III" tidak terpecah)
+      const mSemKlsRom = line.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4})\s*(?:[\/\-]\s*|\s+)?([A-HJ-UW-Z])(?!\.)\b/i);
+
+      if (mKlsSep) {
+        const semC = parseSemesterToken(mKlsSep[1]);
+        if (semC) {
+          if (!semester) semester = semC;
+          if (!hurufKelas) hurufKelas = mKlsSep[2].toUpperCase();
+        }
+      } else if (mKlsNoSp) {
+        const semTok = mKlsNoSp[1] || mKlsNoSp[3];
+        const hurufTok = mKlsNoSp[2] || mKlsNoSp[4];
+        const semC = parseSemesterToken(semTok);
+        if (semC) {
+          if (!semester) semester = semC;
+          if (!hurufKelas) hurufKelas = hurufTok.toUpperCase();
+        }
+      } else if (mSemKlsNum) {
+        const semC = parseSemesterToken(mSemKlsNum[1]);
+        if (semC) {
+          if (!semester) semester = semC;
+          if (!hurufKelas) hurufKelas = mSemKlsNum[2].toUpperCase();
+        }
+      } else if (mSemKlsRom) {
+        const semC = parseSemesterToken(mSemKlsRom[1]);
+        if (semC) {
+          if (!semester) semester = semC;
+          if (!hurufKelas) hurufKelas = mSemKlsRom[2].toUpperCase();
+        }
+      }
+    }
+
+    if (!hurufKelas) {
+      const mKlsOnly = line.match(/\b(?:KELAS|KLS)\b\s*[:=\-]\s*([A-Z])(?!\.)\b/i);
+      if (mKlsOnly && !['I', 'V', 'X'].includes(mKlsOnly[1].toUpperCase())) {
+        hurufKelas = mKlsOnly[1].toUpperCase();
+      }
+    }
+  }
+
+  // Deteksi semester dari nama sheet ("1", "3A", "SMT I", "SMT III", "SEM V", dll.)
+  const sheetStr = String(sheetName || '');
+  const mSheetAngka = sheetStr.match(/^\s*(\d{1,2})/);
+  const mSheetSmt = sheetStr.match(/^\s*(?:SMT|SEM|SEMESTER)\.?\s*([IVX]{1,4}|\d{1,2})\b/i);
   if (mSheetAngka) {
     semester = parseInt(mSheetAngka[1], 10);
-  } else {
-    const mSemRoman = infoText.match(/SEMESTER\s+(?:GANJIL|GENAP)?\s*([IVX]+)\b/i);
-    const mSemNum = infoText.match(/SEMESTER\s+(?:GANJIL|GENAP)?\s*(\d{1,2})\b/i);
-    if (mSemNum) semester = parseInt(mSemNum[1], 10);
-    else if (mSemRoman) semester = romanToInt(mSemRoman[1]);
+  } else if (mSheetSmt && !semester) {
+    semester = parseSemesterToken(mSheetSmt[1]);
+  }
+
+  // Fallback deteksi semester dari gabungan teks header blok
+  if (!semester) {
+    const mSemNum = infoText.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*(\d{1,2})\b/i);
+    const mSemRoman = infoText.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4})\b/i);
+    const mKlsSem = infoText.match(/\b(?:KELAS|KLS)\b\s*[:=\-]?\s*([IVX]{1,4}|\d{1,2})\b/i);
+    if (mSemNum) semester = parseSemesterToken(mSemNum[1]);
+    else if (mSemRoman) semester = parseSemesterToken(mSemRoman[1]);
+    else if (mKlsSem) semester = parseSemesterToken(mKlsSem[1]);
   }
 
   return { infoText, hurufKelas, semester };
 }
 
-function buatNamaKelasSingleTabel(sheetName, kodeProdi, namaKelasManual, jumlahSheetTotal) {
+function buatNamaKelasSingleTabel(sheetName, kodeProdi, namaKelasManual, jumlahSheetTotal, infoBlok) {
   if (jumlahSheetTotal === 1 && namaKelasManual) {
     return namaKelasManual.toUpperCase();
   }
 
-  const base = normalisasiTeks(sheetName).toUpperCase();
+  const baseRaw = normalisasiTeks(sheetName).toUpperCase();
+  const base = (
+    !namaKelasManual &&
+    infoBlok &&
+    infoBlok.semester &&
+    /^(?:SMT|SEM|SEMESTER|SHEET)\b/i.test(baseRaw)
+  )
+    ? `${infoBlok.semester}${infoBlok.hurufKelas || ''}`.trim()
+    : baseRaw;
+
   if (!kodeProdi) return base;
 
   const kodeUpper = kodeProdi.toUpperCase();
@@ -1031,7 +1154,7 @@ async function handleExcelUpload(e) {
           const infoBlok = ekstrakInfoJudulBlok(rows, prevBoundary, h.rowIdx, sheetName);
           const namaKelas = isMultiTabel
             ? buatNamaKelasMultiTabel(sheetName, kodeProdi, infoBlok, idx, headers.length)
-            : buatNamaKelasSingleTabel(sheetName, kodeProdi, namaKelasManual, jumlahSheetTotal);
+            : buatNamaKelasSingleTabel(sheetName, kodeProdi, namaKelasManual, jumlahSheetTotal, infoBlok);
 
           const { mahasiswa, dilewatiNonAktif } = ekstrakMahasiswaDariBlokTabel(
             rows,
