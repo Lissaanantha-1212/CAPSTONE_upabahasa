@@ -9,7 +9,9 @@
  *  + DUKUNGAN HEADER BER-SPASI ("N I M", "N A M A") + "SEMESTER : VII/A"
  *  + ABAIKAN SHEET GENERIK (Sheet1/Sheet2) JIKA ADA SHEET SPESIFIK
  *  + ABAIKAN BLOK CATATAN DOSEN < 13 MHS DI DALAM SHEET YANG PUNYA TABEL UTAMA
- *  + DUKUNGAN D4 AKUNTANSI MANAJERIAL (AKMEN) & PRIORITAS SPESIFIK SEBELUM D3)
+ *  + DUKUNGAN D4 AKUNTANSI MANAJERIAL (AKMEN) & PRIORITAS SPESIFIK SEBELUM D3
+ *  + DUKUNGAN D3 PARIWISATA (D3 PAR / JURUSAN PARIWISATA) + DISAMBIGUASI UPW
+ *  + ABAIKAN SHEET NON-ABSENSI (SERAH TERIMA SERTIFIKAT OMARU) JIKA ADA DAFTAR HADIR)
  */
 
 let uploadedMahasiswaList = [];
@@ -65,7 +67,30 @@ const PRODI_MAP = [
     kode: 'PAR',
     jenjang: 'D3',
     value: 'D3 - PARIWISATA',
-    keywords: ['D3 - PARIWISATA', 'PRODI PARIWISATA', 'PROGRAM STUDI PARIWISATA']
+    aliases: [
+      'D3 - PARIWISATA',
+      'D3 PARIWISATA',
+      'D3 - PAR',
+      'D3 PAR',
+      'D3PAR',
+      'PROGRAM STUDI D3 PARIWISATA',
+      'PRODI D3 PARIWISATA',
+      'PROGRAM STUDI PARIWISATA',
+      'PRODI PARIWISATA',
+      'JURUSAN PARIWISATA',
+      'PARIWISATA'
+    ],
+    keywords: [
+      'PROGRAM STUDI D3 PARIWISATA',
+      'PRODI D3 PARIWISATA',
+      'D3 - PARIWISATA',
+      'D3 PARIWISATA',
+      'D3 - PAR',
+      'D3 PAR',
+      'D3PAR',
+      'PARIWISATA',
+      'PAR'
+    ]
   },
   {
     kode: 'AKM',
@@ -319,6 +344,18 @@ function isNamaSheetGenerik(sheetName) {
   return /^SHEET\s*\d*$/.test(clean);
 }
 
+function isSheetNonAbsensi(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  const batas = Math.min(rows.length, 10);
+  const judulText = rows
+    .slice(0, batas)
+    .map(r => (r || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' '))
+    .filter(Boolean)
+    .join(' ')
+    .toUpperCase();
+  return /\b(?:DAFTAR\s+SERAH\s*TERIMA|SERAH\s*TERIMA\s+SERTIFIKAT|SERTIFIKAT\s+OMARU)\b/.test(judulText);
+}
+
 function bersihkanTombolSemuaKelasStatik() {
   const buttons = document.querySelectorAll('button, span, div');
   buttons.forEach(el => {
@@ -491,6 +528,35 @@ function perbaikiDisambiguasiAkuntansi(found, rowText, headerBlockText, fileClea
   return found;
 }
 
+function perbaikiDisambiguasiPariwisata(found, rowText, headerBlockText, fileClean, sheetSample) {
+  if (!found || found.kode !== 'PAR') return found;
+
+  const normSp = (s) => normalisasiTeks(s).toUpperCase().replace(/[\s_\-./]+/g, ' ');
+  const rowNorm = normSp(rowText);
+  const fileNorm = normSp(fileClean);
+  const sheetNorm = normSp(sheetSample);
+  const headerNorm = normSp(headerBlockText);
+  const konteksSemua = `${headerNorm} ${rowNorm} ${fileNorm} ${sheetNorm}`;
+
+  // Jika baris/file secara eksplisit menyebut D3 PAR / D3 PARIWISATA, tetap D3 - PARIWISATA
+  if (/\bD3\s+(?:PARIWISATA|PAR)\b|\bD3PAR\b/.test(`${rowNorm} ${fileNorm}`)) {
+    return found;
+  }
+
+  // Jika header/file mengandung UPW / Usaha Perjalanan Wisata, arahkan ke D4 - USAHA PERJALANAN WISATA
+  if (/\b(USAHA\s+PERJALANAN\s+WISATA|PERJALANAN\s+WISATA|UPW)\b/.test(konteksSemua)) {
+    return PRODI_MAP.find(p => p.kode === 'UPW') || found;
+  }
+
+  return found;
+}
+
+function perbaikiDisambiguasiProdi(found, rowText, headerBlockText, fileClean, sheetSample) {
+  let hasil = perbaikiDisambiguasiAkuntansi(found, rowText, headerBlockText, fileClean, sheetSample);
+  hasil = perbaikiDisambiguasiPariwisata(hasil, rowText, headerBlockText, fileClean, sheetSample);
+  return hasil;
+}
+
 function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
   if (prodiDropdownValue) {
     const entry = cariEntryProdiDariTeks(prodiDropdownValue);
@@ -523,10 +589,10 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
 
     for (let r = 0; r < batasScan; r++) {
       const rowText = (rows[r] || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
-      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK|KEUANGAN\s+PERBANKAN|AKUNTANSI\s+MANAJERIAL|\bAKMEN\b/i.test(rowText)) {
+      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK|KEUANGAN\s+PERBANKAN|AKUNTANSI\s+MANAJERIAL|\bAKMEN\b|PARIWISATA|\bD3\s*[\-_]?\s*PAR\b|USAHA\s+PERJALANAN\s+WISATA|\bUPW\b/i.test(rowText)) {
         const rawFound = cariEntryProdiDariTeks(rowText);
         if (rawFound) {
-          const found = perbaikiDisambiguasiAkuntansi(rawFound, rowText, headerBlockText, fileClean, sheetSample);
+          const found = perbaikiDisambiguasiProdi(rawFound, rowText, headerBlockText, fileClean, sheetSample);
           const jHint = deteksiJenjangDariTeks(rowText, headerBlockText, fileName, sheetSample);
           return {
             kode: found.kode,
@@ -541,7 +607,7 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
   // 2. Fallback nama file
   const foundByFile = cariEntryProdiDariTeks(fileClean);
   if (foundByFile) {
-    const fixedByFile = perbaikiDisambiguasiAkuntansi(foundByFile, fileClean, '', fileClean, sheetSample);
+    const fixedByFile = perbaikiDisambiguasiProdi(foundByFile, fileClean, '', fileClean, sheetSample);
     return {
       kode: fixedByFile.kode,
       namaProdi: resolveNilaiProdiDenganJenjang(fixedByFile, jenjangAwal),
@@ -563,7 +629,7 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     const sheetNama = workbook.SheetNames[s];
     const foundBySheet = cariEntryProdiDariTeks(sheetNama);
     if (foundBySheet) {
-      const fixedBySheet = perbaikiDisambiguasiAkuntansi(foundBySheet, sheetNama, '', fileClean, sheetSample);
+      const fixedBySheet = perbaikiDisambiguasiProdi(foundBySheet, sheetNama, '', fileClean, sheetSample);
       return {
         kode: fixedBySheet.kode,
         namaProdi: resolveNilaiProdiDenganJenjang(fixedBySheet, jenjangAwal),
@@ -1142,7 +1208,7 @@ async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
     }
   }
 
-  const { data: semuaJadwal, error: errJadwal } = await window.supabaseClient
+  const { data: seluruhJadwal, error: errJadwal } = await window.supabaseClient
     .from('jadwal_log')
     .select('id, jenis_tes, tanggal, sesi, nama_kelas, status')
     .order('id', { ascending: false });
@@ -1299,6 +1365,20 @@ async function handleExcelUpload(e) {
       const sheetDiabaikan = [];
       const blokCatatanDiabaikan = [];
 
+      const sheetRowsCache = new Map();
+      let adaSheetAbsensiUtama = false;
+
+      for (const sheetName of workbook.SheetNames) {
+        if (adaSheetSpesifik && isNamaSheetGenerik(sheetName)) continue;
+        const wsTmp = workbook.Sheets[sheetName];
+        if (!wsTmp) continue;
+        const rowsTmp = XLSX.utils.sheet_to_json(wsTmp, { header: 1, defval: '' });
+        sheetRowsCache.set(sheetName, rowsTmp);
+        if (rowsTmp && rowsTmp.length > 0 && !isSheetNonAbsensi(rowsTmp)) {
+          adaSheetAbsensiUtama = true;
+        }
+      }
+
       for (const sheetName of workbook.SheetNames) {
         // Jika workbook punya sheet bernama spesifik (mis. KP-SEMST-7), abaikan Sheet1/Sheet2 generik
         if (adaSheetSpesifik && isNamaSheetGenerik(sheetName)) {
@@ -1312,9 +1392,17 @@ async function handleExcelUpload(e) {
           continue;
         }
 
-        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+        const rows = sheetRowsCache.has(sheetName)
+          ? sheetRowsCache.get(sheetName)
+          : XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
         if (!rows || rows.length === 0) {
           sheetDiabaikan.push(sheetName);
+          continue;
+        }
+
+        // Abaikan sheet non-absensi (mis. daftar serah terima sertifikat OMARU) jika ada sheet daftar hadir
+        if (adaSheetAbsensiUtama && isSheetNonAbsensi(rows)) {
+          sheetDiabaikan.push(`${sheetName} (bukan daftar hadir / serah terima sertifikat)`);
           continue;
         }
 
