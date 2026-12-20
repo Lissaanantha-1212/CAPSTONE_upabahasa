@@ -1208,10 +1208,10 @@ async function validasiKelayakanUploadKelas(namaKelasUpper, daftarNim) {
     }
   }
 
-  const { data: seluruhJadwal, error: errJadwal } = await window.supabaseClient
-    .from('jadwal_log')
-    .select('id, jenis_tes, tanggal, sesi, nama_kelas, status')
-    .order('id', { ascending: false });
+  const { data: semuaJadwal, error: errJadwal } = await window.supabaseClient
+  .from('jadwal_log')
+  .select('id, jenis_tes, tanggal, sesi, nama_kelas, status')
+  .order('id', { ascending: false });
 
   if (errJadwal) throw errJadwal;
 
