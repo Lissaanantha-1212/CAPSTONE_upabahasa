@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="id" translate="no">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="google" content="notranslate">
   <title>Jadwal Test - UPA Bahasa POLNES</title>
   
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -448,6 +449,39 @@
   <!-- CDN JS (jsPDF dan jspdf.plugin.autotable DENGAN NAMA FILE YANG BENAR) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+
+  <!-- PENGAMAN insertBefore (Mencegah crash optgroup / auto-translate / ekstensi sebelum modul-jadwal.js jalan) -->
+  <script>
+    (function patchSafeInsertBefore() {
+      if (typeof Node === 'undefined' || !Node.prototype || Node.prototype.__safeInsertBeforePatched) return;
+      const originalInsertBefore = Node.prototype.insertBefore;
+
+      Node.prototype.insertBefore = function (newNode, referenceNode) {
+        if (referenceNode && referenceNode.parentNode !== this) {
+          let ancestor = referenceNode;
+          while (ancestor && ancestor.parentNode && ancestor.parentNode !== this) {
+            ancestor = ancestor.parentNode;
+          }
+          const fallbackRef = (ancestor && ancestor.parentNode === this) ? ancestor : null;
+
+          console.warn('[SafeInsertBefore] referenceNode bukan child langsung dari parent:', {
+            parent: this,
+            newNode,
+            referenceNode,
+            referenceParent: referenceNode.parentNode,
+            usedFallbackRef: fallbackRef,
+            stack: new Error().stack
+          });
+
+          if (newNode === fallbackRef) return newNode;
+          return originalInsertBefore.call(this, newNode, fallbackRef);
+        }
+        return originalInsertBefore.call(this, newNode, referenceNode);
+      };
+
+      Node.prototype.__safeInsertBeforePatched = true;
+    })();
+  </script>
   
   <!-- Supabase & Modul Utama -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
