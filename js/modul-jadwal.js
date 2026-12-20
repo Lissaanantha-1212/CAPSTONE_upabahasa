@@ -5,12 +5,15 @@
  *  + SKOR HEADER ANTI-NOISE + FILTER STATUS NON-AKTIF / MENGUNDURKAN DIRI
  *  + VALIDASI KETAT ANTI-REUPLOAD & ANTI-DUPLIKAT + PDF LOGO PROPORSIONAL
  *  + DUKUNGAN FORMAT D4 TKI KIMIA / SMT ROMAWI / "KELAS : I / A" / D4 RJJ .xls
- *  + DUKUNGAN D3 & D4 TEKNIK LISTRIK + FORMAT AGNOSTIK LINTAS PRODI)
+ *  + DUKUNGAN D3 & D4 TEKNIK LISTRIK + D4 KEUANGAN PERBANKAN (KP)
+ *  + ABAIKAN SHEET KOSONG / LAYOUT TIDAK SESUAI + ABAIKAN BLOK CATATAN DOSEN <= 12 MHS)
  */
 
 let uploadedMahasiswaList = [];
 let selectedKelasFilter = '';
 let activeDetailPanelEl = null;
+
+const MIN_MAHASISWA_TABEL_UTAMA = 13;
 
 /**
  * Mapping Program Studi (kanonik) + alias & kata kunci pengenal dari header Excel / nama file.
@@ -36,7 +39,7 @@ const PRODI_MAP = [
     aliases: ['D4 - TEKNOLOGI REKAYASA KONSTRUKSI BAGUNAN GEDUNG'],
     keywords: [
       'TEKNOLOGI REKAYASA KONSTRUKSI BANGUNAN GEDUNG',
-      'TEKNOLOGI REKAYASA KONSTRUKSI BAGUNAN GEDUNG', // typo header di D4 TRKBG.xlsx
+      'TEKNOLOGI REKAYASA KONSTRUKSI BAGUNAN GEDUNG',
       'KONSTRUKSI BANGUNAN GEDUNG',
       'KONSTRUKSI BAGUNAN GEDUNG',
       'TRKBG'
@@ -76,7 +79,20 @@ const PRODI_MAP = [
     kode: 'KPB',
     jenjang: 'D4',
     value: 'D4 - KEUANGAN PERBANKAN',
-    keywords: ['KEUANGAN PERBANKAN', 'KPB']
+    aliases: [
+      'D4 - KP',
+      'D4 KP',
+      'KP-SEMST',
+      'KP SEMST',
+      'KEUANGAN PERBANKAN'
+    ],
+    keywords: [
+      'KEUANGAN PERBANKAN',
+      'KP-SEMST',
+      'KP SEMST',
+      'KPB',
+      'KP'
+    ]
   },
   {
     kode: 'MP',
@@ -402,7 +418,6 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
   const sheetSample = (workbook.SheetNames || []).slice(0, 3).join(' ');
   const jenjangAwal = deteksiJenjangDariTeks(fileName, sheetSample);
 
-  // 1. Pindai baris judul di hingga 3 sheet pertama yang berisi data
   let sheetTerpindai = 0;
   for (let s = 0; s < workbook.SheetNames.length && sheetTerpindai < 3; s++) {
     const ws = workbook.Sheets[workbook.SheetNames[s]];
@@ -414,7 +429,7 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     const batasScan = Math.min(rows.length, 25);
     for (let r = 0; r < batasScan; r++) {
       const rowText = (rows[r] || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
-      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK/i.test(rowText)) {
+      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK|KEUANGAN\s+PERBANKAN/i.test(rowText)) {
         const found = cariEntryProdiDariTeks(rowText);
         if (found) {
           const jHint = deteksiJenjangDariTeks(rowText, fileName, sheetSample);
@@ -428,7 +443,6 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     }
   }
 
-  // 2. Fallback nama file
   const fileClean = String(fileName || '').replace(/\.[^.]+$/, '');
   const foundByFile = cariEntryProdiDariTeks(fileClean);
   if (foundByFile) {
@@ -439,8 +453,7 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     };
   }
 
-  // 3. Fallback nama sheet (cek hingga 3 sheet pertama)
-  for (let s = 0; s < Math.min(workbook.SheetNames.length, 3); s++) {
+  for (let s = 0; s < Math.min(workbook.SheetNames.length, 4); s++) {
     const foundBySheet = cariEntryProdiDariTeks(workbook.SheetNames[s]);
     if (foundBySheet) {
       return {
@@ -528,7 +541,7 @@ function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
   const infoLines = [];
   for (let r = Math.max(0, startRowIdx); r < Math.min(rows.length, endRowIdx); r++) {
     const joined = (rows[r] || []).slice(0, 18).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
-    if (/SEMESTER|\bSMT\b|\bSEM\b|KELAS|\bKLS\b|DAFTAR\s+HADIR/i.test(joined)) {
+    if (/SEMESTER|\bSMT\b|\bSEM\b|KELAS|\bKLS\b|DAFTAR\s+HADIR|PRESENSI/i.test(joined)) {
       infoLines.push(joined);
     }
   }
@@ -541,7 +554,7 @@ function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
     const line = infoLines[i];
 
     if (!hurufKelas || !semester) {
-      const mKlsSep = line.match(/\b(?:KELAS|KLS)\b\s*[:=\-]?\s*(?:SEMESTER|SMT|SEM)?\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4}|\d{1,2})\s*(?:[\/\-]\s*|\s+)([A-Z])(?!\.)\b/i);
+      const mKlsSep = line.match(/\b(?:KELAS|KLS|SEMESTER)\b\s*[:=\-]?\s*(?:SEMESTER|SMT|SEM)?\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4}|\d{1,2})\s*(?:[\/\-]\s*|\s+)([A-Z])(?!\.)\b/i);
       const mKlsNoSp = line.match(/\b(?:KELAS|KLS)\b\s*[:=\-]?\s*(?:(\d{1,2})([A-Z])|([IVX]{1,4})([A-HJ-UW-Z]))(?!\.)\b/i);
       const mSemKlsNum = line.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*(\d{1,2})\s*(?:[\/\-]\s*|\s+)?([A-Z])(?!\.)\b/i);
       const mSemKlsRom = line.match(/\b(?:SEMESTER|SMT|SEM)\.?\s*(?:GANJIL|GENAP)?\s*([IVX]{1,4})\s*(?:[\/\-]\s*|\s+)?([A-HJ-UW-Z])(?!\.)\b/i);
@@ -585,7 +598,7 @@ function ekstrakInfoJudulBlok(rows, startRowIdx, endRowIdx, sheetName) {
 
   const sheetStr = String(sheetName || '');
   const mSheetAngka = sheetStr.match(/^\s*(\d{1,2})/);
-  const mSheetSmt = sheetStr.match(/^\s*(?:SMT|SEM|SEMESTER)\.?\s*([IVX]{1,4}|\d{1,2})\b/i);
+  const mSheetSmt = sheetStr.match(/(?:SMT|SEM|SEMST|SEMESTER)[\s\-]*([IVX]{1,4}|\d{1,2})\b/i);
   if (mSheetAngka) {
     semester = parseInt(mSheetAngka[1], 10);
   } else if (mSheetSmt && !semester) {
@@ -666,24 +679,26 @@ function isSelHeaderNo(teksUpper) {
 function cekKandidatBarisHeader(row) {
   if (!Array.isArray(row) || row.length === 0) return null;
 
-  let colNama = -1;
-  let colNim = -1;
-  let colNo = -1;
+  const namaCols = [];
+  const nimCols = [];
+  const noCols = [];
 
   for (let c = 0; c < row.length; c++) {
     const t = normalisasiTeks(row[c]).toUpperCase();
     if (!t) continue;
-    if (colNama === -1 && isSelHeaderNama(t)) colNama = c;
-    else if (colNim === -1 && isSelHeaderNim(t)) colNim = c;
-    else if (colNo === -1 && isSelHeaderNo(t)) colNo = c;
+    if (isSelHeaderNama(t)) namaCols.push(c);
+    else if (isSelHeaderNim(t)) nimCols.push(c);
+    else if (isSelHeaderNo(t)) noCols.push(c);
   }
 
+  if (namaCols.length > 1 || nimCols.length > 1) return null;
+
+  const colNama = namaCols.length === 1 ? namaCols[0] : -1;
+  const colNim = nimCols.length === 1 ? nimCols[0] : -1;
+  const colNo = noCols.find(c => c < Math.min(colNama, colNim)) ?? -1;
+
   if (colNama !== -1 && colNim !== -1 && colNama !== colNim && Math.abs(colNama - colNim) <= 8) {
-    return {
-      colNo: colNo !== -1 && colNo < Math.min(colNama, colNim) ? colNo : -1,
-      colNama,
-      colNim
-    };
+    return { colNo, colNama, colNim };
   }
   return null;
 }
@@ -1171,18 +1186,30 @@ async function handleExcelUpload(e) {
 
       const hasilKelasList = [];
       const semuaNonAktif = [];
+      const sheetDiabaikan = [];
+      const blokCatatanDiabaikan = [];
 
       for (const sheetName of workbook.SheetNames) {
         const ws = workbook.Sheets[sheetName];
-        if (!ws) continue;
+        if (!ws) {
+          sheetDiabaikan.push(sheetName);
+          continue;
+        }
 
         const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-        if (!rows || rows.length === 0) continue;
+        if (!rows || rows.length === 0) {
+          sheetDiabaikan.push(sheetName);
+          continue;
+        }
 
         const headers = deteksiSemuaHeaderTabel(rows, ws);
-        if (headers.length === 0) continue;
+        if (headers.length === 0) {
+          sheetDiabaikan.push(sheetName);
+          continue;
+        }
 
         const isMultiTabel = headers.length > 1;
+        let adaMahasiswaDiSheet = false;
 
         for (let idx = 0; idx < headers.length; idx++) {
           const h = headers[idx];
@@ -1205,7 +1232,17 @@ async function handleExcelUpload(e) {
 
           if (dilewatiNonAktif.length > 0) semuaNonAktif.push(...dilewatiNonAktif);
 
+          // Abaikan blok kecil/catatan dosen (<= 12 mahasiswa) jika bukan satu-satunya blok di sheet
+          const isCatatanKecil = mahasiswa.length < MIN_MAHASISWA_TABEL_UTAMA && (headers.length > 1 || adaMahasiswaDiSheet);
+          if (isCatatanKecil) {
+            if (mahasiswa.length > 0) {
+              blokCatatanDiabaikan.push(`${namaKelas} (${mahasiswa.length} mhs)`);
+            }
+            continue;
+          }
+
           if (mahasiswa.length > 0) {
+            adaMahasiswaDiSheet = true;
             hasilKelasList.push({
               nama_kelas: namaKelas,
               sheet: sheetName,
@@ -1214,6 +1251,10 @@ async function handleExcelUpload(e) {
               mahasiswa
             });
           }
+        }
+
+        if (!adaMahasiswaDiSheet) {
+          sheetDiabaikan.push(sheetName);
         }
       }
 
@@ -1276,6 +1317,14 @@ async function handleExcelUpload(e) {
         'Rincian kelas masuk antrean:',
         ...kelasBerhasil.map(k => `• ${k.nama_kelas}: ${k.mahasiswa.length} mhs`)
       ];
+
+      if (sheetDiabaikan.length > 0) {
+        barisRingkasan.push('', `Sheet diabaikan (kosong / layout tidak sesuai): ${sheetDiabaikan.join(', ')}`);
+      }
+
+      if (blokCatatanDiabaikan.length > 0) {
+        barisRingkasan.push('', `Blok catatan kecil diabaikan: ${blokCatatanDiabaikan.join(', ')}`);
+      }
 
       if (semuaNonAktif.length > 0) {
         barisRingkasan.push('', `Dilewati otomatis (status non-aktif: ${semuaNonAktif.length} mhs):`);
