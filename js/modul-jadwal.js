@@ -8,7 +8,8 @@
  *  + DUKUNGAN D3 & D4 TEKNIK LISTRIK + D4 KEUANGAN PERBANKAN (KP)
  *  + DUKUNGAN HEADER BER-SPASI ("N I M", "N A M A") + "SEMESTER : VII/A"
  *  + ABAIKAN SHEET GENERIK (Sheet1/Sheet2) JIKA ADA SHEET SPESIFIK
- *  + ABAIKAN BLOK CATATAN DOSEN < 13 MHS DI DALAM SHEET YANG PUNYA TABEL UTAMA)
+ *  + ABAIKAN BLOK CATATAN DOSEN < 13 MHS DI DALAM SHEET YANG PUNYA TABEL UTAMA
+ *  + DUKUNGAN D4 AKUNTANSI MANAJERIAL (AKMEN) & PRIORITAS SPESIFIK SEBELUM D3)
  */
 
 let uploadedMahasiswaList = [];
@@ -67,16 +68,38 @@ const PRODI_MAP = [
     keywords: ['D3 - PARIWISATA', 'PRODI PARIWISATA', 'PROGRAM STUDI PARIWISATA']
   },
   {
-    kode: 'AK',
-    jenjang: 'D3',
-    value: 'D3 - AKUNTANSI',
-    keywords: ['D3 - AKUNTANSI', 'PROGRAM STUDI AKUNTANSI']
-  },
-  {
     kode: 'AKM',
     jenjang: 'D4',
     value: 'D4 - AKUNTANSI MANAJERIAL',
-    keywords: ['AKUNTANSI MANAJERIAL', 'AKM']
+    aliases: [
+      'D4 - AKUNTANSI MANAJERIAL',
+      'D4 AKUNTANSI MANAJERIAL',
+      'D4 - AKMEN',
+      'D4 AKMEN',
+      'S1-TERAPAN AKUNTANSI MANAJERIAL',
+      'S1 TERAPAN AKUNTANSI MANAJERIAL',
+      'SARJANA TERAPAN AKUNTANSI MANAJERIAL',
+      'PROGRAM STUDI AKUNTANSI MANAJERIAL',
+      'PRODI AKUNTANSI MANAJERIAL'
+    ],
+    keywords: [
+      'AKUNTANSI MANAJERIAL',
+      'D4 AKUNTANSI MANAJERIAL',
+      'S1 TERAPAN AKUNTANSI MANAJERIAL',
+      'S1-TERAPAN AKUNTANSI MANAJERIAL',
+      'SARJANA TERAPAN AKUNTANSI MANAJERIAL',
+      'D4 AKMEN',
+      'D4 - AKMEN',
+      'D4AKMEN',
+      'AKMEN',
+      'AKM'
+    ]
+  },
+  {
+    kode: 'AK',
+    jenjang: 'D3',
+    value: 'D3 - AKUNTANSI',
+    keywords: ['D3 - AKUNTANSI', 'D3 AKUNTANSI', 'PROGRAM STUDI AKUNTANSI']
   },
   {
     kode: 'KPB',
@@ -129,22 +152,22 @@ const PRODI_MAP = [
     keywords: ['NAUTIKA']
   },
   {
+    kode: 'TIM',
+    jenjang: 'D4',
+    value: 'D4 - TEKNIK INFORMATIKA MULTIMEDIA',
+    keywords: ['TEKNIK INFORMATIKA MULTIMEDIA', 'INFORMATIKA MULTIMEDIA', 'TIM']
+  },
+  {
     kode: 'TI',
     jenjang: 'D3',
     value: 'D3 - TEKNIK INFORMATIKA',
-    keywords: ['D3 - TEKNIK INFORMATIKA', 'PROGRAM STUDI TEKNIK INFORMATIKA']
+    keywords: ['D3 - TEKNIK INFORMATIKA', 'D3 TEKNIK INFORMATIKA', 'PROGRAM STUDI TEKNIK INFORMATIKA']
   },
   {
     kode: 'TK',
     jenjang: 'D3',
     value: 'D3 - TEKNIK KOMPUTER',
     keywords: ['D3 - TEKNIK KOMPUTER', 'PROGRAM STUDI TEKNIK KOMPUTER']
-  },
-  {
-    kode: 'TIM',
-    jenjang: 'D4',
-    value: 'D4 - TEKNIK INFORMATIKA MULTIMEDIA',
-    keywords: ['INFORMATIKA MULTIMEDIA', 'TIM']
   },
   {
     kode: 'TRK',
@@ -367,10 +390,16 @@ function handleSelectFileClick() {
  * HELPER DETEKSI PRODI, HEADER TABEL, BATAS TABEL KETAT, & FILTER NON-AKTIF
  * ============================================================================ */
 
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function deteksiJenjangDariTeks(...sumber) {
-  const gabungan = sumber.map(s => normalisasiTeks(s).toUpperCase()).join(' ');
-  if (/\b(D4|D[\s\-]*IV|S1[\s\-]*TERAPAN|SARJANA\s+TERAPAN)\b/.test(gabungan)) return 'D4';
-  if (/\b(D3|D[\s\-]*III|AHLI\s+MADYA)\b/.test(gabungan)) return 'D3';
+  const gabungan = sumber
+    .map(s => normalisasiTeks(s).toUpperCase().replace(/[\s_\-./]+/g, ' '))
+    .join(' ');
+  if (/\b(D4|D\s*IV|S1\s*TERAPAN|SARJANA\s+TERAPAN)\b/.test(gabungan)) return 'D4';
+  if (/\b(D3|D\s*III|AHLI\s+MADYA)\b/.test(gabungan)) return 'D3';
   return '';
 }
 
@@ -395,7 +424,11 @@ function cariEntryProdiDariTeks(teks) {
     if (entry.aliases && entry.aliases.some(a => upper === a.toUpperCase())) return entry;
   }
 
-  for (const entry of PRODI_MAP) {
+  let bestEntry = null;
+  let bestScore = -1;
+
+  for (let i = 0; i < PRODI_MAP.length; i++) {
+    const entry = PRODI_MAP[i];
     for (const kw of entry.keywords) {
       const kwClean = kw
         .toUpperCase()
@@ -403,15 +436,59 @@ function cariEntryProdiDariTeks(teks) {
         .replace(/\s+/g, ' ')
         .trim();
       if (!kwClean) continue;
+
+      let matched = false;
       if (kwClean.length <= 5) {
-        const re = new RegExp(`(^|[\\s\\-\\(\\)])${kwClean}([\\s\\-\\(\\)]|$)`);
-        if (re.test(upper)) return entry;
-      } else if (upper.includes(kwClean)) {
-        return entry;
+        const re = new RegExp(`(^|[\\s\\-\\(\\)])${escapeRegex(kwClean)}([\\s\\-\\(\\)]|$)`);
+        matched = re.test(upper);
+      } else {
+        matched = upper.includes(kwClean);
+      }
+
+      if (matched) {
+        // Hilangkan prefix generik agar 'AKUNTANSI MANAJERIAL' menang atas 'PROGRAM STUDI AKUNTANSI'
+        const coreKw = kwClean.replace(/^(?:PROGRAM\s+STUDI|PRODI|JURUSAN)\s+/, '').trim();
+        const score = coreKw.length * 1000 + (PRODI_MAP.length - i);
+        if (score > bestScore) {
+          bestScore = score;
+          bestEntry = entry;
+        }
       }
     }
   }
-  return null;
+  return bestEntry;
+}
+
+function perbaikiDisambiguasiAkuntansi(found, rowText, headerBlockText, fileClean, sheetSample) {
+  if (!found || found.kode !== 'AK') return found;
+
+  const normSp = (s) => normalisasiTeks(s).toUpperCase().replace(/[\s_\-./]+/g, ' ');
+  const rowNorm = normSp(rowText);
+  const fileNorm = normSp(fileClean);
+  const sheetNorm = normSp(sheetSample);
+  const headerNorm = normSp(headerBlockText);
+  const konteksRowFileSheet = `${rowNorm} ${fileNorm} ${sheetNorm}`;
+
+  // Jika eksplisit tertulis D3 / D-III / Ahli Madya, tetap D3 - AKUNTANSI
+  if (/\b(D3|D\s*III|AHLI\s+MADYA)\b/.test(konteksRowFileSheet)) return found;
+
+  // Cek D4 - KEUANGAN PERBANKAN lebih dulu agar tidak tertelan menjadi AK/AKM
+  if (
+    /\bKEUANGAN\s+(?:DAN\s+)?PERBANKAN\b/.test(`${headerNorm} ${konteksRowFileSheet}`) ||
+    /\b(KPB|KP)\b/.test(`${fileNorm} ${sheetNorm}`)
+  ) {
+    return PRODI_MAP.find(p => p.kode === 'KPB') || found;
+  }
+
+  // Jika ada indikasi AKUNTANSI MANAJERIAL / AKMEN / D4 / S1 TERAPAN, arahkan ke D4 - AKUNTANSI MANAJERIAL
+  if (
+    /\b(AKUNTANSI\s+MANAJERIAL|AKMEN|D4AKMEN|AKM)\b/.test(`${headerNorm} ${konteksRowFileSheet}`) ||
+    deteksiJenjangDariTeks(rowText, headerBlockText, fileClean, sheetSample) === 'D4'
+  ) {
+    return PRODI_MAP.find(p => p.kode === 'AKM') || found;
+  }
+
+  return found;
 }
 
 function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
@@ -425,6 +502,7 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
   }
 
   const sheetSample = (workbook.SheetNames || []).slice(0, 3).join(' ');
+  const fileClean = String(fileName || '').replace(/\.[^.]+$/, '');
   const jenjangAwal = deteksiJenjangDariTeks(fileName, sheetSample);
 
   // 1. Pindai baris judul di hingga 3 sheet pertama yang berisi data
@@ -437,12 +515,19 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
     sheetTerpindai++;
 
     const batasScan = Math.min(rows.length, 25);
+    const headerBlockText = rows
+      .slice(0, batasScan)
+      .map(r => (r || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' '))
+      .filter(Boolean)
+      .join(' ');
+
     for (let r = 0; r < batasScan; r++) {
       const rowText = (rows[r] || []).map(c => normalisasiTeks(c)).filter(Boolean).join(' ');
-      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK|KEUANGAN\s+PERBANKAN/i.test(rowText)) {
-        const found = cariEntryProdiDariTeks(rowText);
-        if (found) {
-          const jHint = deteksiJenjangDariTeks(rowText, fileName, sheetSample);
+      if (/PROGRAM\s*STUDI|PRODI|JURUSAN|S1[\s\-]*TERAPAN|LISTRIK|KEUANGAN\s+PERBANKAN|AKUNTANSI\s+MANAJERIAL|\bAKMEN\b/i.test(rowText)) {
+        const rawFound = cariEntryProdiDariTeks(rowText);
+        if (rawFound) {
+          const found = perbaikiDisambiguasiAkuntansi(rawFound, rowText, headerBlockText, fileClean, sheetSample);
+          const jHint = deteksiJenjangDariTeks(rowText, headerBlockText, fileName, sheetSample);
           return {
             kode: found.kode,
             namaProdi: resolveNilaiProdiDenganJenjang(found, jHint),
@@ -454,24 +539,35 @@ function deteksiProdiOtomatis(workbook, fileName, prodiDropdownValue) {
   }
 
   // 2. Fallback nama file
-  const fileClean = String(fileName || '').replace(/\.[^.]+$/, '');
   const foundByFile = cariEntryProdiDariTeks(fileClean);
   if (foundByFile) {
+    const fixedByFile = perbaikiDisambiguasiAkuntansi(foundByFile, fileClean, '', fileClean, sheetSample);
     return {
-      kode: foundByFile.kode,
-      namaProdi: resolveNilaiProdiDenganJenjang(foundByFile, jenjangAwal),
-      entry: foundByFile
+      kode: fixedByFile.kode,
+      namaProdi: resolveNilaiProdiDenganJenjang(fixedByFile, jenjangAwal),
+      entry: fixedByFile
     };
+  }
+
+  // Fallback nama file "D4 AKUNTANSI" tanpa kata MANAJERIAL
+  const fileNorm = normalisasiTeks(fileClean).toUpperCase().replace(/[\s_\-./]+/g, ' ');
+  if (jenjangAwal === 'D4' && /\bAKUNTANSI\b/.test(fileNorm) && !/\b(KEUANGAN|PERBANKAN|KP|KPB)\b/.test(fileNorm)) {
+    const akmEntry = PRODI_MAP.find(p => p.kode === 'AKM');
+    if (akmEntry) {
+      return { kode: akmEntry.kode, namaProdi: akmEntry.value, entry: akmEntry };
+    }
   }
 
   // 3. Fallback nama sheet (cek hingga 4 sheet pertama)
   for (let s = 0; s < Math.min(workbook.SheetNames.length, 4); s++) {
-    const foundBySheet = cariEntryProdiDariTeks(workbook.SheetNames[s]);
+    const sheetNama = workbook.SheetNames[s];
+    const foundBySheet = cariEntryProdiDariTeks(sheetNama);
     if (foundBySheet) {
+      const fixedBySheet = perbaikiDisambiguasiAkuntansi(foundBySheet, sheetNama, '', fileClean, sheetSample);
       return {
-        kode: foundBySheet.kode,
-        namaProdi: resolveNilaiProdiDenganJenjang(foundBySheet, jenjangAwal),
-        entry: foundBySheet
+        kode: fixedBySheet.kode,
+        namaProdi: resolveNilaiProdiDenganJenjang(fixedBySheet, jenjangAwal),
+        entry: fixedBySheet
       };
     }
   }
@@ -489,7 +585,7 @@ function sinkronkanDropdownProdi(deteksiProdi) {
   }
 
   const normKey = (s) => normalisasiTeks(s).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
-  const options = Array.from(selectProdi.options);
+  const options = Array.from(selectProdi.options).filter(o => !o.disabled);
   const jenjangTarget = deteksiJenjangDariTeks(deteksiProdi.namaProdi);
 
   for (const val of kandidat) {
