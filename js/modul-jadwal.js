@@ -1928,7 +1928,15 @@ async function handleExcelUpload(e) {
           optMulti.value = `__MULTI__${prodiTerdeteksiUnik.length}`;
           optMulti.dataset.multiProdi = 'true';
           optMulti.textContent = `MULTI-PRODI OTOMATIS (${prodiTerdeteksiUnik.length} Program Studi)`;
-          selectProdi.insertBefore(optMulti, selectProdi.options[1] || null);
+          const placeholderOpt = selectProdi.options[0];
+          const refNode = (placeholderOpt && placeholderOpt.parentNode === selectProdi)
+            ? placeholderOpt.nextElementSibling
+            : selectProdi.firstElementChild;
+          if (refNode && refNode.parentNode === selectProdi) {
+            selectProdi.insertBefore(optMulti, refNode);
+          } else {
+            selectProdi.appendChild(optMulti);
+          }
           selectProdi.value = optMulti.value;
         }
       }
@@ -2059,6 +2067,7 @@ async function handleExcelUpload(e) {
       selectedKelasFilter = '';
       await loadAntreanDariSupabase();
     } catch (err) {
+      console.error("Gagal membaca atau mengunggah file Excel:", err);
       alert("Gagal membaca atau mengunggah file Excel: " + err.message);
       bersihkanOpsiMultiProdiDropdown();
       if (selectProdi && selectProdi.value && selectProdi.value.startsWith('__MULTI__')) {
