@@ -294,9 +294,10 @@ function cekStatusKelulusan(m) {
 }
 
 function cekSiapSertifikatToefl(m) {
-  const adaLatihan = m.skor_latihan !== null && Number(m.skor_latihan) > 0;
-  const adaToefl = hitungSkorToeflTertinggi(m) !== null;
-  return adaLatihan && adaToefl;
+  const tertinggi = hitungSkorToeflTertinggi(m);
+  if (tertinggi === null) return false;
+  const batas = getBatasLulusJenjang(m.program_studi, m.jenjang);
+  return tertinggi >= batas;
 }
 
 function cekSiapSertifikatSspect(m) {
@@ -1422,16 +1423,21 @@ function bukaModalDetailMahasiswa(nimTarget) {
   rekapanState.mahasiswaDetailAktif = m;
   const jenjang = String(m.jenjang || (String(m.program_studi || "").startsWith("D4") ? "D4" : "D3")).toUpperCase();
   const batas = getBatasLulusJenjang(m.program_studi, jenjang);
+  const skorToeflTertinggi = hitungSkorToeflTertinggi(m);
+  const sudahLulusToefl = cekStatusKelulusan(m) === "LULUS";
 
   document.getElementById("detailBadgeAngkatan").textContent = `Angkatan ${m.tahun_angkatan}`;
   document.getElementById("detailBadgeBatasLulus").textContent = `${jenjang} (Batas Lulus: ${batas})`;
 
   const badgeStatus = document.getElementById("detailBadgeStatusLulus");
-  if (m.status_lulus === "LULUS") {
+  if (sudahLulusToefl) {
     badgeStatus.textContent = "LULUS TOEFL";
     badgeStatus.className = "px-3 py-1 rounded-full bg-emerald-50 text-[#169C53] border border-emerald-200 text-xs font-extrabold";
+  } else if (skorToeflTertinggi === null) {
+    badgeStatus.textContent = "BELUM ADA SKOR TOEFL";
+    badgeStatus.className = "px-3 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-extrabold";
   } else {
-    badgeStatus.textContent = "BELUM LULUS / SYARAT BELUM LENGKAP";
+    badgeStatus.textContent = "BELUM LULUS (MENUNGGU REMEDIAL)";
     badgeStatus.className = "px-3 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-extrabold";
   }
 
@@ -1476,9 +1482,12 @@ function bukaModalDetailMahasiswa(nimTarget) {
         <span>Unduh Sertifikat TOEFL</span>
       </button>
     `;
+  } else if (skorToeflTertinggi !== null && !sudahLulusToefl) {
+    htmlBtns += `<span class="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 text-xs font-bold">TOEFL menunggu remedial lulus (min. ${batas})</span>`;
   }
-  if (!siapSspect && !siapToefl) {
-    htmlBtns = `<span class="px-3 py-2 rounded-xl bg-slate-100 text-slate-400 text-xs font-bold">Sertifikat belum tersedia (skor belum lengkap)</span>`;
+
+  if (!htmlBtns) {
+    htmlBtns = `<span class="px-3 py-2 rounded-xl bg-slate-100 text-slate-400 text-xs font-bold">Sertifikat belum tersedia (belum ada skor TOEFL / SSPECT)</span>`;
   }
   containerBtn.innerHTML = htmlBtns;
 
@@ -1896,6 +1905,22 @@ function simpanLatarSertifikatPermanen() {
 
 async function cetakHalamanSertifikatResmi(m, jenisSertifikat = "TOEFL") {
   const isSspect = String(jenisSertifikat).toUpperCase() === "SSPECT";
+
+  if (isSspect && !cekSiapSertifikatSspect(m)) {
+    alert("Sertifikat SSPECT belum tersedia karena skor SSPECT belum ada.");
+    return;
+  }
+  if (!isSspect && !cekSiapSertifikatToefl(m)) {
+    const batas = getBatasLulusJenjang(m.program_studi, m.jenjang);
+    const tertinggi = hitungSkorToeflTertinggi(m);
+    if (tertinggi === null) {
+      alert("Sertifikat TOEFL belum tersedia karena belum ada nilai TOEFL atau remedial.");
+    } else {
+      alert(`Sertifikat TOEFL belum dapat ditampilkan. Skor tertinggi (${tertinggi}) belum mencapai batas lulus (${batas}), menunggu nilai remedial lulus.`);
+    }
+    return;
+  }
+
   const tpl = getKonfigurasiTemplateSertifikat();
 
   const kalimatSkor = isSspect ? tpl.scoreDescSspect : tpl.scoreDescToefl;
@@ -1914,7 +1939,7 @@ async function cetakHalamanSertifikatResmi(m, jenisSertifikat = "TOEFL") {
   const sec1 = isSspect ? (m.sspect_listening ?? m.listening ?? "-") : (m.listening ?? "-");
   const sec2 = isSspect ? (m.sspect_structure ?? m.structure ?? "-") : (m.structure ?? "-");
   const sec3 = isSspect ? (m.sspect_reading ?? m.reading ?? "-") : (m.reading ?? "-");
-  const totalSkor = isSspect ? (m.skor_sspect ?? "-") : (m.skor_toefl_akhir ?? "-");
+  const totalSkor = isSspect ? (m.skor_sspect ?? "-") : (m.skor_toefl_akhir ?? hitungSkorToeflTertinggi(m) ?? "-");
 
   const shaFull = await generateSha256Sertifikat(m, isSspect ? "SSPECT" : "TOEFL");
   const shaParam = shaFull.substring(0, 12);
