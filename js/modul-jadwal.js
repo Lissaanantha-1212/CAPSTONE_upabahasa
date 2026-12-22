@@ -2557,7 +2557,74 @@ async function hapusHistoriJadwal(id) {
   }
 }
 
-function muatLogoProporsional(src, maxSizeMm = 17) {
+let activePdfObjectUrl = null;
+
+function formatTitleCaseIndo(teks) {
+  const bersih = normalisasiTeks(teks).toLowerCase();
+  if (!bersih) return '';
+  return bersih.replace(/(^|[\s\-(./])([a-z])/g, (_, sep, ch) => sep + ch.toUpperCase());
+}
+
+function formatProdiUntukJudul(prodiRaw) {
+  const hasil = formatTitleCaseIndo(prodiRaw);
+  if (!hasil) return '-';
+  return hasil
+    .replace(/\b(d3|d4|s1|ii|iii|iv)\b/gi, (m) => m.toUpperCase())
+    .replace(/\s+(Dan|Di|Ke)\s+/g, (_, kata) => ` ${kata.toLowerCase()} `);
+}
+
+function formatHariTanggalIndo(tanggalStr) {
+  const namaHari = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const namaBulan = [
+    '', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+  ];
+
+  const m = String(tanggalStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) {
+    const tahun = parseInt(m[1], 10);
+    const bulan = parseInt(m[2], 10);
+    const hariAngka = parseInt(m[3], 10);
+    const dt = new Date(tahun, bulan - 1, hariAngka);
+    return {
+      hari: namaHari[dt.getDay()] || '-',
+      tanggal: `${hariAngka} ${namaBulan[bulan] || m[2]} ${tahun}`,
+      tahun: String(tahun)
+    };
+  }
+
+  return {
+    hari: '-',
+    tanggal: normalisasiTeks(tanggalStr) || '-',
+    tahun: String(new Date().getFullYear())
+  };
+}
+
+function formatPukulDariSesi(sesiStr) {
+  const s = normalisasiTeks(sesiStr);
+  if (!s) return '-';
+  const m = s.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+  if (m) {
+    const label = formatTitleCaseIndo(m[1].trim());
+    const jam = m[2].trim();
+    return label ? `${jam} (${label})` : jam;
+  }
+  return s;
+}
+
+function urutkanPesertaUntukPdf(list) {
+  return [...(list || [])].sort((a, b) => {
+    const ma = String(a.id_meja || '').match(/\d+/);
+    const mb = String(b.id_meja || '').match(/\d+/);
+    if (ma && mb) {
+      const diff = parseInt(ma[0], 10) - parseInt(mb[0], 10);
+      if (diff !== 0) return diff;
+    }
+    return String(a.id_meja || a.nim || '').localeCompare(String(b.id_meja || b.nim || ''));
+  });
+}
+
+function muatLogoProporsional(src, maxSizeMm = 21) {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -2574,135 +2641,290 @@ function muatLogoProporsional(src, maxSizeMm = 17) {
   });
 }
 
-// --- GENERATE BERITA ACARA PDF (1 HALAMAN PENUH + LOGO PROPORSIONAL) ---
+// --- GENERATE DAFTAR HADIR PDF (FORMAT RESMI POLNES + TTD ZIG-ZAG + 1 HALAMAN A4) ---
 async function bukaPreviewPDF(jadwalId) {
   try {
-    const { data: jadwalData } = await window.supabaseClient
+    const { data: jadwalData, error: jadwalErr } = await window.supabaseClient
       .from('jadwal_log')
       .select('*')
       .eq('id', jadwalId)
       .single();
 
-    const { data: pesertaData } = await window.supabaseClient
+    if (jadwalErr) throw jadwalErr;
+
+    const { data: pesertaRaw, error: pesertaErr } = await window.supabaseClient
       .from('peserta_ujian')
       .select('*')
       .eq('jadwal_id', jadwalId)
       .order('id_meja', { ascending: true });
 
-    if (!jadwalData || !pesertaData) {
+    if (pesertaErr) throw pesertaErr;
+
+    if (!jadwalData || !Array.isArray(pesertaRaw)) {
       alert("Data sesi tidak ditemukan.");
       return;
     }
 
+    const pesertaData = urutkanPesertaUntukPdf(pesertaRaw);
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF('p', 'mm', 'a4');
 
-    const logo = await muatLogoProporsional('./img/polnes.png', 17);
+    const marginLeft = 15;
+    const marginRight = 15;
+    const pageWidth = 210;
+    const pageRight = pageWidth - marginRight; // 195 mm
+    const logoBoxSize = 21;
+    const kopCenterX = (marginLeft + logoBoxSize + 2 + pageRight) / 2; // 116.5 mm
+
+    // Logo Polnes proporsional di sisi kiri kop
+    const logo = await muatLogoProporsional('./img/polnes.png', logoBoxSize);
     if (logo) {
       try {
-        doc.addImage(logo.img, 'PNG', 15 + (17 - logo.w) / 2, 7.5 + (17 - logo.h) / 2, logo.w, logo.h);
+        doc.addImage(
+          logo.img,
+          'PNG',
+          marginLeft + (logoBoxSize - logo.w) / 2,
+          9 + (logoBoxSize - logo.h) / 2,
+          logo.w,
+          logo.h
+        );
       } catch (_) {}
     }
 
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(9.5);
-    doc.text("KEMENTERIAN PENDIDIKAN TINGGI, SAINS, DAN TEKNOLOGI", 108, 10, { align: "center" });
+    // --- KOP SURAT (sesuai contoh daftar hadir) ---
+    // Catatan: jika ingin kembali ke nomenklatur baru, ubah 2 baris bertanda [*] di bawah.
+    doc.setTextColor(0, 0, 0);
+    doc.setFont("times", "normal");
+    doc.setFontSize(10.5);
+    doc.text("KEMENTERIAN PENDIDIKAN TINGGI, SAINS, DAN TEKNOLOGI", kopCenterX, 11.5, { align: "center" });
+
+    doc.setFont("times", "bold");
+    doc.setFontSize(13.5);
+    doc.text("POLITEKNIK NEGERI SAMARINDA", kopCenterX, 16.5, { align: "center" });
+
+    doc.setFontSize(12);
+    doc.text("UPT. BAHASA", kopCenterX, 21.0, { align: "center" }); // [*] Ubah ke "UNIT PENGELOLA AKADEMIK (UPA) BAHASA" bila perlu
+
+    doc.setFont("times", "normal");
+    doc.setFontSize(8);
+    doc.text("Jalan Dr. Ciptomangunkusumo Kampus Gunung Panjang Samarinda", kopCenterX, 24.5, { align: "center" }); // [*] Ubah ke alamat Gunung Lipan 75131 bila perlu
+    doc.text("Telepon :PABX(0541)260588- 260553-262018 FAX (0541) 260355", kopCenterX, 27.3, { align: "center" });
+    doc.text("Website: www.polnes.ac.id   Email : polnes@polnes.ac.id", kopCenterX, 30.1, { align: "center" });
+
+    // Garis pemisah hitam tunggal di bawah kop
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.55);
+    doc.line(marginLeft, 32.5, pageRight, 32.5);
+
+    // --- JUDUL DOKUMEN ---
+    const infoTanggal = formatHariTanggalIndo(jadwalData.tanggal);
+    const jenisTesLabel = String(jadwalData.jenis_tes || '').trim().toUpperCase() || '-';
+    const prodiUnik = [...new Set(
+      pesertaData.map(p => normalisasiTeks(p.program_studi)).filter(Boolean)
+    )];
+    const prodiLabel = prodiUnik.length > 0
+      ? prodiUnik.map(formatProdiUntukJudul).join(' / ')
+      : '-';
+    const kelasRaw = normalisasiTeks(jadwalData.nama_kelas) || '-';
+    const kelasLabel = /^kelas\b/i.test(kelasRaw) ? kelasRaw : `Kelas ${kelasRaw}`;
+
+    doc.setFont("times", "normal");
     doc.setFontSize(11);
-    doc.text("POLITEKNIK NEGERI SAMARINDA", 108, 14.5, { align: "center" });
-    doc.setFontSize(9);
-    doc.text("UNIT PENGELOLA AKADEMIK (UPA) BAHASA", 108, 18.5, { align: "center" });
+    doc.text(`Daftar Hadir Peserta ${jenisTesLabel} Tahun ${infoTanggal.tahun}`, pageWidth / 2, 38.5, { align: "center" });
+    doc.text(`Program Studi ${prodiLabel}`, pageWidth / 2, 43.5, { align: "center" });
+    doc.text(kelasLabel, pageWidth / 2, 48.5, { align: "center" });
 
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.text("Jl. Cipto Mangunkusumo Kampus Gunung Lipan Samarinda 75131", 108, 22.5, { align: "center" });
+    // --- BLOK METADATA (ITALIC) ---
+    doc.setFontSize(10);
+    const metaY = 54.5;
+    const metaStep = 4.6;
+    const metaRows = [
+      ['Hari', infoTanggal.hari],
+      ['Tanggal', infoTanggal.tanggal],
+      ['Ruang', normalisasiTeks(jadwalData.ruang_lab) || '-'],
+      ['Pukul', formatPukulDariSesi(jadwalData.sesi)]
+    ];
 
-    doc.setLineWidth(0.5);
-    doc.line(15, 25, 195, 25);
-    doc.setLineWidth(0.2);
-    doc.line(15, 25.8, 195, 25.8);
+    metaRows.forEach(([label, nilai], idx) => {
+      const y = metaY + idx * metaStep;
+      doc.setFont("times", "italic");
+      doc.text(label, marginLeft, y);
+      doc.text(":", marginLeft + 17, y);
+      doc.setFont("times", "normal");
+      doc.text(String(nilai), marginLeft + 20, y);
+    });
 
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(9.5);
-    doc.text("BERITA ACARA & DAFTAR HADIR PELAKSANAAN UJIAN", 105, 30.5, { align: "center" });
-    doc.setFontSize(8.5);
-    doc.text(`JENIS TES: ${String(jadwalData.jenis_tes || '').toUpperCase()}`, 105, 34.5, { align: "center" });
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    const startY = 39.5;
-    doc.text(`Hari / Tanggal : ${jadwalData.tanggal}`, 20, startY);
-    doc.text(`Ruang Lab      : ${jadwalData.ruang_lab}`, 120, startY);
-
-    doc.text(`Waktu Sesi     : ${jadwalData.sesi}`, 20, startY + 4.5);
-    doc.text(`Kelas Peserta  : ${jadwalData.nama_kelas}`, 120, startY + 4.5);
-
-    const tableRows = pesertaData.map((p, index) => [
-      index + 1,
-      p.nim,
-      p.nama,
-      p.program_studi || '-',
-      p.id_meja,
-      ""
+    // --- TABEL DAFTAR HADIR (No | Nama | Nim | Tanda Tangan zig-zag 2 kolom) ---
+    const bodyRows = pesertaData.map((p, index) => [
+      String(index + 1),
+      formatTitleCaseIndo(p.nama || '-'),
+      String(p.nim || '-'),
+      '',
+      ''
     ]);
 
-    const autoTableFn = doc.autoTable || window.jspdf.jsAutoTable;
+    // Tambah hingga 3 baris kosong untuk peserta susulan jika jumlah < 30 (seperti template Excel)
+    const jumlahBarisKosong = pesertaData.length < 30
+      ? Math.min(3, 30 - pesertaData.length)
+      : 0;
+    for (let i = 0; i < jumlahBarisKosong; i++) {
+      bodyRows.push(['', '', '', '', '']);
+    }
 
-    if (typeof autoTableFn === 'function') {
-      doc.autoTable({
-        startY: startY + 8,
-        head: [["NO", "NIM", "NAMA MAHASISWA", "PRODI", "ID MEJA", "TANDA TANGAN"]],
-        body: tableRows,
-        theme: 'grid',
-        headStyles: {
-          fillColor: [16, 195, 93],
-          textColor: [255, 255, 255],
-          fontStyle: 'bold',
-          halign: 'center',
-          fontSize: 7.5,
-          cellPadding: 1.2
-        },
-        columnStyles: {
-          0: { cellWidth: 8, halign: 'center' },
-          1: { cellWidth: 24, halign: 'center' },
-          2: { cellWidth: 52 },
-          3: { cellWidth: 42, fontSize: 6.5 },
-          4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-          5: { cellWidth: 36 }
-        },
-        styles: {
-          fontSize: 7.5,
-          cellPadding: 0.9
-        }
-      });
-    } else {
+    const totalRows = bodyRows.length;
+    const rowHeightMm = totalRows <= 24 ? 6.2 : (totalRows <= 27 ? 5.8 : 5.5);
+    const THIN = 0.2;
+    const THICK = 0.55;
+
+    const autoTableFn = doc.autoTable || window.jspdf.jsAutoTable;
+    if (typeof autoTableFn !== 'function') {
       throw new Error("Library autoTable tidak terdeteksi.");
     }
 
-    const finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 5 : startY + 45;
+    doc.autoTable({
+      startY: 72.5,
+      margin: { left: marginLeft, right: marginRight, top: 15, bottom: 12 },
+      head: [[
+        { content: 'No', styles: { halign: 'center', valign: 'middle' } },
+        { content: 'Nama', styles: { halign: 'center', valign: 'middle' } },
+        { content: 'Nim', styles: { halign: 'center', valign: 'middle' } },
+        { content: 'Tanda Tangan', colSpan: 2, styles: { halign: 'center', valign: 'middle' } }
+      ]],
+      body: bodyRows,
+      theme: 'plain',
+      showHead: 'everyPage',
+      rowPageBreak: 'avoid',
+      headStyles: {
+        font: 'times',
+        fontStyle: 'bold',
+        fontSize: 10,
+        textColor: [0, 0, 0],
+        fillColor: [255, 255, 255],
+        lineWidth: 0,
+        minCellHeight: 8.5,
+        cellPadding: { top: 1.8, right: 1.5, bottom: 1.8, left: 1.5 }
+      },
+      styles: {
+        font: 'times',
+        fontStyle: 'normal',
+        fontSize: 9,
+        textColor: [0, 0, 0],
+        fillColor: [255, 255, 255],
+        lineWidth: 0,
+        valign: 'middle',
+        minCellHeight: rowHeightMm,
+        cellPadding: { top: 0.9, right: 2, bottom: 0.9, left: 2 }
+      },
+      columnStyles: {
+        0: { cellWidth: 11, halign: 'center', cellPadding: { top: 0.9, right: 0.8, bottom: 0.9, left: 0.8 } },
+        1: { cellWidth: 82, halign: 'left' },
+        2: { cellWidth: 31, halign: 'center', cellPadding: { top: 0.9, right: 1, bottom: 0.9, left: 1 } },
+        3: { cellWidth: 28, halign: 'center' },
+        4: { cellWidth: 28, halign: 'center' }
+      },
+      didDrawCell: (data) => {
+        const { x, y, width, height } = data.cell;
+        const col = data.column.index;
+        doc.setDrawColor(0, 0, 0);
 
-    doc.setFontSize(8.5);
-    doc.text("Samarinda, " + new Date().toLocaleDateString('id-ID'), 140, finalY);
-    doc.text("Pengawas Ujian,", 140, finalY + 3.5);
+        if (data.section === 'head') {
+          // Garis atas & bawah header tebal
+          doc.setLineWidth(THICK);
+          doc.line(x, y, x + width, y);
+          doc.line(x, y + height, x + width, y + height);
 
-    doc.setFont("helvetica", "bold");
-    doc.text("(_________________________)", 130, finalY + 16);
+          // Garis vertikal kiri (luar kiri tebal, pemisah kolom tipis)
+          doc.setLineWidth(col === 0 ? THICK : THIN);
+          doc.line(x, y, x, y + height);
 
+          // Garis luar kanan tebal pada sel Tanda Tangan (colSpan: 2)
+          if (col === 3) {
+            doc.setLineWidth(THICK);
+            doc.line(x + width, y, x + width, y + height);
+          }
+          return;
+        }
+
+        if (data.section === 'body') {
+          const rowIdx = data.row.index;
+          const isLastRow = rowIdx === totalRows - 1;
+
+          // Garis vertikal kiri (luar kiri tebal, dalam tipis)
+          doc.setLineWidth(col === 0 ? THICK : THIN);
+          doc.line(x, y, x, y + height);
+
+          // Garis vertikal luar kanan tebal
+          if (col === 4) {
+            doc.setLineWidth(THICK);
+            doc.line(x + width, y, x + width, y + height);
+          }
+
+          // Garis horizontal bawah (zig-zag pada kolom Tanda Tangan)
+          if (col <= 2) {
+            doc.setLineWidth(isLastRow ? THICK : THIN);
+            doc.line(x, y + height, x + width, y + height);
+          } else if (col === 3) {
+            // Sub-kolom kiri: garis bawah setelah baris genap (No 2, 4, 6, ...) dan baris terakhir
+            if (isLastRow || rowIdx % 2 === 1) {
+              doc.setLineWidth(isLastRow ? THICK : THIN);
+              doc.line(x, y + height, x + width, y + height);
+            }
+          } else if (col === 4) {
+            // Sub-kolom kanan: garis bawah setelah baris ganjil (No 1, 3, 5, ...) dan baris terakhir
+            if (isLastRow || rowIdx % 2 === 0) {
+              doc.setLineWidth(isLastRow ? THICK : THIN);
+              doc.line(x, y + height, x + width, y + height);
+            }
+          }
+        }
+      }
+    });
+
+    // --- TANDA TANGAN PENGAWAS ---
+    let finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 6 : 120;
+    if (finalY + 23 > 287) {
+      doc.addPage();
+      finalY = 20;
+    }
+
+    const xPengawas = 112; // sejajar area kolom Nim & Tanda Tangan
+    doc.setTextColor(0, 0, 0);
+    doc.setFont("times", "normal");
+    doc.setFontSize(10);
+    doc.text("Pengawas,", xPengawas, finalY);
+    doc.text("................................................", xPengawas, finalY + 16);
+    doc.text("Nip.............................................", xPengawas, finalY + 20.5);
+
+    // --- TAMPILKAN DI MODAL PRATINJAU ---
     const pdfBlob = doc.output('blob');
-    const pdfUrl = URL.createObjectURL(pdfBlob);
+    if (activePdfObjectUrl) {
+      URL.revokeObjectURL(activePdfObjectUrl);
+      activePdfObjectUrl = null;
+    }
+    activePdfObjectUrl = URL.createObjectURL(pdfBlob);
 
     const iframe = document.getElementById('pdfPreviewIframe');
     const modal = document.getElementById('pdfPreviewModal');
 
     if (iframe && modal) {
-      iframe.src = pdfUrl;
+      iframe.src = activePdfObjectUrl;
       modal.classList.remove('hidden');
 
-      document.getElementById('btnActionDownload').onclick = () => {
-        doc.save(`Berita_Acara_${jadwalData.jenis_tes}_${jadwalData.tanggal}.pdf`);
-      };
-      document.getElementById('btnActionPrint').onclick = () => {
-        iframe.contentWindow.print();
-      };
+      const kelasSlug = kelasRaw.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+      const jenisSlug = jenisTesLabel.replace(/[^a-zA-Z0-9]+/g, '_');
+
+      const btnDownload = document.getElementById('btnActionDownload');
+      if (btnDownload) {
+        btnDownload.onclick = () => {
+          doc.save(`Daftar_Hadir_${jenisSlug}_${kelasSlug}_${jadwalData.tanggal}.pdf`);
+        };
+      }
+      const btnPrint = document.getElementById('btnActionPrint');
+      if (btnPrint) {
+        btnPrint.onclick = () => {
+          iframe.contentWindow.print();
+        };
+      }
     }
   } catch (err) {
     alert("Gagal membuat dokumen PDF: " + err.message);
