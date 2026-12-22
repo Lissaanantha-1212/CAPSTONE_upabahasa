@@ -708,8 +708,101 @@ async function submitPendaftaranRemedial(e) {
   }
 }
 
-// ==================== 5. CEK SKOR TOEFL & SSPECT + SERTIFIKAT RESMI (100% SAMA REKAPAN) ====================
+// ==================== 5. CEK SKOR TOEFL & SSPECT + POP-UP INPUT TTL + SERTIFIKAT RESMI ====================
 window.dataMahasiswaCekSkorAktif = null;
+window.dataMahasiswaToeflAktif = null;
+window.dataMahasiswaSspectAktif = null;
+window.konteksPopupTtlSertifikat = { m: null, jenis: "TOEFL" };
+
+function escapeHtmlPublik(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getTodayIsoLokalPublik() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function isTtlKosongPublik(ttlRaw) {
+  const s = String(ttlRaw || "").trim();
+  if (!s || s === "-") return true;
+  if (/^samarinda\s*,\s*-?$/i.test(s)) return true;
+  if (/,\s*-$/.test(s)) return true;
+  return false;
+}
+
+function formatTempatLahirPublik(raw) {
+  const clean = String(raw || "").trim().replace(/\s+/g, " ");
+  if (!clean) return "";
+  if (clean === clean.toLowerCase() || clean === clean.toUpperCase()) {
+    return clean.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
+  }
+  return clean;
+}
+
+function formatTanggalLahirInggrisPublik(isoDate) {
+  if (!isoDate) return "";
+  const parts = String(isoDate).split("-");
+  if (parts.length !== 3) return String(isoDate);
+  const bulanInggris = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+  const tahun = parts[0];
+  const bulanIdx = parseInt(parts[1], 10) - 1;
+  const hari = parts[2].padStart(2, "0");
+  return `${hari} ${bulanInggris[bulanIdx] || ""} ${tahun}`.replace(/\s+/g, " ").trim();
+}
+
+function parseTtlKeFormPublik(ttlRaw) {
+  if (isTtlKosongPublik(ttlRaw)) return { tempat: "", tanggalIso: "" };
+  const clean = String(ttlRaw).trim();
+  const komaIdx = clean.indexOf(",");
+  if (komaIdx === -1) return { tempat: clean, tanggalIso: "" };
+
+  const tempat = clean.slice(0, komaIdx).trim();
+  const tglPart = clean.slice(komaIdx + 1).trim();
+  if (!tglPart || tglPart === "-") return { tempat, tanggalIso: "" };
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(tglPart)) {
+    return { tempat, tanggalIso: tglPart };
+  }
+
+  const petaBulan = {
+    jan: "01", january: "01", januari: "01",
+    feb: "02", february: "02", februari: "02",
+    mar: "03", march: "03", maret: "03",
+    apr: "04", april: "04",
+    may: "05", mei: "05",
+    jun: "06", june: "06", juni: "06",
+    jul: "07", july: "07", juli: "07",
+    aug: "08", august: "08", agu: "08", agt: "08", agustus: "08",
+    sep: "09", sept: "09", september: "09",
+    oct: "10", october: "10", okt: "10", oktober: "10",
+    nov: "11", november: "11",
+    dec: "12", december: "12", des: "12", desember: "12"
+  };
+
+  const match = tglPart.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+  if (match) {
+    const hari = match[1].padStart(2, "0");
+    const bulan = petaBulan[match[2].toLowerCase()];
+    const tahun = match[3];
+    if (bulan) {
+      return { tempat, tanggalIso: `${tahun}-${bulan}-${hari}` };
+    }
+  }
+
+  return { tempat, tanggalIso: "" };
+}
 
 function ambilNilaiKolomPublik(obj, daftarKey, fallback = null) {
   if (!obj) return fallback;
@@ -731,6 +824,7 @@ function ambilAngkaKolomPublik(obj, daftarKey) {
 
 function normalisasiDataMahasiswaSertifikat(raw) {
   const prodi = ambilNilaiKolomPublik(raw, ["program_studi", "prodi", "kelas"], "-");
+  const jenjangRaw = String(ambilNilaiKolomPublik(raw, ["jenjang"], "") || "").toUpperCase();
   const nama = String(ambilNilaiKolomPublik(raw, ["nama_mahasiswa", "nama", "nama_lengkap"], "-")).toUpperCase();
   const skorSspect = ambilAngkaKolomPublik(raw, ["skor_sspect", "nilai_sspect", "sspect"]);
   const skorLatihan = ambilAngkaKolomPublik(raw, ["skor_latihan", "nilai_latihan", "latihan"]);
@@ -742,8 +836,9 @@ function normalisasiDataMahasiswaSertifikat(raw) {
   const daftarToefl = [rem3, rem2, rem1, skorToefl].filter(v => v !== null && v > 0);
   const skorToeflAkhir = daftarToefl.length > 0 ? Math.max(...daftarToefl) : null;
 
-  const jenjang = String(prodi).toUpperCase().includes("D4") ? "D4" : "D3";
-  const batasLulus = jenjang === "D4" ? 450 : 400;
+  const gabunganJenjang = `${jenjangRaw} ${prodi}`.toUpperCase();
+  const jenjang = (gabunganJenjang.includes("D4") || gabunganJenjang.includes("SARJANA TERAPAN")) ? "D4" : "D3";
+  const batasLulus = jenjang === "D4" ? 430 : 400;
   const statusLulus = skorToeflAkhir !== null && skorToeflAkhir >= batasLulus ? "LULUS" : "BELUM LULUS";
 
   return {
@@ -767,7 +862,7 @@ function normalisasiDataMahasiswaSertifikat(raw) {
     sspect_listening: ambilAngkaKolomPublik(raw, ["sspect_listening"]),
     sspect_structure: ambilAngkaKolomPublik(raw, ["sspect_structure"]),
     sspect_reading: ambilAngkaKolomPublik(raw, ["sspect_reading"]),
-    tempat_tanggal_lahir: ambilNilaiKolomPublik(raw, ["tempat_tanggal_lahir", "ttl"], "Samarinda, -"),
+    tempat_tanggal_lahir: ambilNilaiKolomPublik(raw, ["tempat_tanggal_lahir", "tempat_tgl_lahir", "ttl"], ""),
     tanggal_tes: ambilNilaiKolomPublik(raw, ["tanggal_tes", "tgl_tes"], "04 May 2026"),
     nomor_sertifikat: ambilNilaiKolomPublik(raw, ["nomor_sertifikat", "no_sertifikat"], "")
   };
@@ -778,7 +873,7 @@ async function cariSkorToefl(e) {
   const nim = document.getElementById('inputCariNimSkor').value.trim();
   const box = document.getElementById('hasilCekSkorBox');
   box.classList.remove('hidden');
-  box.innerHTML = `<span class="text-slate-500 italic">Mencari data skor untuk NIM ${nim}...</span>`;
+  box.innerHTML = `<span class="text-slate-500 italic">Mencari data skor untuk NIM ${escapeHtmlPublik(nim)}...</span>`;
 
   try {
     if (!window.supabaseClient) throw new Error("Koneksi Supabase tidak tersedia.");
@@ -792,38 +887,46 @@ async function cariSkorToefl(e) {
     if (error) throw error;
 
     if (!data) {
-      box.innerHTML = `<div class="text-rose-600 font-bold">Data skor untuk NIM <span class="font-mono">${nim}</span> belum ditemukan dalam arsip rekapan.</div>`;
+      window.dataMahasiswaToeflAktif = null;
+      box.innerHTML = `<div class="text-rose-600 font-bold">Data skor untuk NIM <span class="font-mono">${escapeHtmlPublik(nim)}</span> belum ditemukan dalam arsip rekapan.</div>`;
       return;
     }
 
     const m = normalisasiDataMahasiswaSertifikat(data);
     window.dataMahasiswaCekSkorAktif = m;
+    window.dataMahasiswaToeflAktif = m;
 
-    const siapSertifikatToefl = m.skor_latihan !== null && m.skor_toefl_akhir !== null;
+    const siapSertifikatToefl = m.skor_toefl_akhir !== null && m.skor_toefl_akhir >= m.batas_lulus;
     const badgeLulus = m.status_lulus === "LULUS"
       ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-[#0E7A3F] text-[10px] font-extrabold border border-emerald-200">LULUS (Batas ${m.batas_lulus})</span>`
-      : `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-extrabold border border-amber-200">BELUM LULUS (Batas ${m.batas_lulus})</span>`;
+      : m.skor_toefl_akhir === null
+        ? `<span class="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-extrabold border border-slate-300">BELUM ADA SKOR TOEFL</span>`
+        : `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-extrabold border border-amber-200">BELUM LULUS (Batas ${m.batas_lulus})</span>`;
 
     const tombolSertifikatHtml = siapSertifikatToefl
       ? `<div class="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-           <span class="text-[11px] text-slate-500 font-semibold">Sertifikat resmi tersedia (Latihan &amp; TOEFL terpenuhi).</span>
-           <button type="button" onclick="unduhSertifikatPublik('TOEFL')" class="px-4 py-2 rounded-xl bg-[#169C53] hover:bg-[#0E7A3F] text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-xs transition-all">
+           <span class="text-[11px] text-slate-500 font-semibold">Sertifikat resmi tersedia. Klik tombol untuk mengisi Tempat &amp; Tanggal Lahir lalu unduh PDF.</span>
+           <button type="button" onclick="unduhSertifikatPublik('TOEFL')" class="px-4 py-2 rounded-xl bg-[#169C53] hover:bg-[#0E7A3F] text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm transition-all shrink-0">
              <i class="ri-award-fill text-sm"></i>
              <span>Unduh Sertifikat TOEFL</span>
            </button>
          </div>`
-      : `<div class="pt-3 border-t border-slate-200 text-[11px] text-slate-400 italic">
-           Sertifikat TOEFL belum dapat diunduh karena data nilai Latihan atau TOEFL Utama belum lengkap.
-         </div>`;
+      : m.skor_toefl_akhir === null
+        ? `<div class="pt-3 border-t border-slate-200 text-[11px] text-slate-400 italic">
+             Sertifikat TOEFL belum dapat diunduh karena belum ada data nilai TOEFL atau remedial.
+           </div>`
+        : `<div class="pt-3 border-t border-slate-200 text-[11px] text-amber-700 font-semibold">
+             Sertifikat TOEFL belum dapat diunduh. Skor tertinggi (${m.skor_toefl_akhir}) belum mencapai batas lulus (${m.batas_lulus}), menunggu nilai remedial lulus.
+           </div>`;
 
     box.innerHTML = `
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
         <div>
           <div class="flex flex-wrap items-center gap-2">
-            <div class="font-extrabold text-slate-900 text-sm">${m.nama_mahasiswa}</div>
+            <div class="font-extrabold text-slate-900 text-sm">${escapeHtmlPublik(m.nama_mahasiswa)}</div>
             ${badgeLulus}
           </div>
-          <div class="text-[11px] text-slate-500 font-mono mt-0.5">NIM: ${m.nim} • ${m.program_studi}</div>
+          <div class="text-[11px] text-slate-500 font-mono mt-0.5">NIM: ${escapeHtmlPublik(m.nim)} • ${escapeHtmlPublik(m.program_studi)}</div>
         </div>
         <div class="px-3.5 py-1.5 rounded-xl bg-emerald-100 text-[#0E7A3F] font-extrabold text-sm self-start sm:self-auto">
           Skor Akhir: ${m.skor_toefl_akhir ?? '-'}
@@ -871,7 +974,7 @@ async function cariSkorToefl(e) {
       ${tombolSertifikatHtml}
     `;
   } catch (err) {
-    box.innerHTML = `<div class="text-rose-600 font-semibold">Terjadi kesalahan: ${err.message}</div>`;
+    box.innerHTML = `<div class="text-rose-600 font-semibold">Terjadi kesalahan: ${escapeHtmlPublik(err.message)}</div>`;
   }
 }
 
@@ -882,7 +985,7 @@ async function cariSkorSspect(e) {
   if (!box) return;
 
   box.classList.remove('hidden');
-  box.innerHTML = `<span class="text-slate-500 italic">Mencari data skor SSPECT untuk NIM ${nim}...</span>`;
+  box.innerHTML = `<span class="text-slate-500 italic">Mencari data skor SSPECT untuk NIM ${escapeHtmlPublik(nim)}...</span>`;
 
   try {
     if (!window.supabaseClient) throw new Error("Koneksi Supabase tidak tersedia.");
@@ -896,40 +999,260 @@ async function cariSkorSspect(e) {
     if (error) throw error;
 
     if (!data || !ambilAngkaKolomPublik(data, ["skor_sspect", "nilai_sspect", "sspect"])) {
-      box.innerHTML = `<div class="text-rose-600 font-bold">Data skor SSPECT untuk NIM <span class="font-mono">${nim}</span> belum ditemukan dalam arsip rekapan.</div>`;
+      window.dataMahasiswaSspectAktif = null;
+      box.innerHTML = `<div class="text-rose-600 font-bold">Data skor SSPECT untuk NIM <span class="font-mono">${escapeHtmlPublik(nim)}</span> belum ditemukan dalam arsip rekapan.</div>`;
       return;
     }
 
     const m = normalisasiDataMahasiswaSertifikat(data);
     window.dataMahasiswaCekSkorAktif = m;
+    window.dataMahasiswaSspectAktif = m;
 
     box.innerHTML = `
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
         <div>
-          <div class="font-extrabold text-slate-900 text-sm">${m.nama_mahasiswa}</div>
-          <div class="text-[11px] text-slate-500 font-mono mt-0.5">NIM: ${m.nim} • ${m.program_studi}</div>
+          <div class="font-extrabold text-slate-900 text-sm">${escapeHtmlPublik(m.nama_mahasiswa)}</div>
+          <div class="text-[11px] text-slate-500 font-mono mt-0.5">NIM: ${escapeHtmlPublik(m.nim)} • ${escapeHtmlPublik(m.program_studi)}</div>
         </div>
         <div class="px-3.5 py-1.5 rounded-xl bg-sky-100 text-sky-800 font-extrabold text-sm self-start sm:self-auto">
           Skor SSPECT: ${m.skor_sspect}
         </div>
       </div>
       <div class="pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <span class="text-[11px] text-slate-500 font-semibold">Sertifikat resmi SSPECT Placement Test siap dicetak / disimpan PDF.</span>
-        <button type="button" onclick="unduhSertifikatPublik('SSPECT')" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-xs transition-all">
+        <span class="text-[11px] text-slate-500 font-semibold">Sertifikat resmi SSPECT siap dicetak. Klik tombol untuk mengisi Tempat &amp; Tanggal Lahir.</span>
+        <button type="button" onclick="unduhSertifikatPublik('SSPECT')" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm transition-all shrink-0">
           <i class="ri-award-line text-sm"></i>
           <span>Unduh Sertifikat SSPECT</span>
         </button>
       </div>
     `;
   } catch (err) {
-    box.innerHTML = `<div class="text-rose-600 font-semibold">Terjadi kesalahan: ${err.message}</div>`;
+    box.innerHTML = `<div class="text-rose-600 font-semibold">Terjadi kesalahan: ${escapeHtmlPublik(err.message)}</div>`;
   }
 }
 
+// ==================== POP-UP MODAL DINAMIS INPUT TEMPAT & TANGGAL LAHIR ====================
+function ensureModalInputTtlPublik() {
+  let modal = document.getElementById("modalInputTtlSertifikat");
+  if (modal) return modal;
+
+  modal = document.createElement("div");
+  modal.id = "modalInputTtlSertifikat";
+  modal.className = "hidden fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4 font-jakarta";
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div id="iconHeaderPopupTtl" class="w-10 h-10 rounded-xl bg-[#169C53] text-white flex items-center justify-center text-lg shrink-0">
+            <i class="ri-user-received-2-line"></i>
+          </div>
+          <div>
+            <h3 class="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">Lengkapi Tempat &amp; Tanggal Lahir</h3>
+            <p id="subHeaderPopupTtl" class="text-[11px] text-slate-500 mt-0.5">Data ini akan ditampilkan pada sertifikat Anda</p>
+          </div>
+        </div>
+        <button type="button" onclick="tutupModalInputTtlPublik()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center transition-colors shrink-0" aria-label="Tutup">
+          <i class="ri-close-line text-lg"></i>
+        </button>
+      </div>
+
+      <form onsubmit="submitPopupTtlDanCetak(event)" class="p-6 space-y-4">
+        <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-0.5">
+          <div id="infoPopupTtlNama" class="font-extrabold text-slate-900 uppercase">-</div>
+          <div id="infoPopupTtlNim" class="text-[11px] font-mono text-slate-500">NIM: -</div>
+        </div>
+
+        <div>
+          <label for="inputPopupTempatLahir" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Tempat Lahir *</label>
+          <input type="text" id="inputPopupTempatLahir" required placeholder="Contoh: Samarinda" oninput="updatePreviewTtlPopup()" class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 focus:border-[#169C53] focus:ring-2 focus:ring-emerald-100 outline-none">
+        </div>
+
+        <div>
+          <label for="inputPopupTanggalLahir" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Tanggal Lahir *</label>
+          <input type="date" id="inputPopupTanggalLahir" required onchange="updatePreviewTtlPopup()" oninput="updatePreviewTtlPopup()" class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 focus:border-[#169C53] focus:ring-2 focus:ring-emerald-100 outline-none">
+        </div>
+
+        <div class="p-3 rounded-xl bg-emerald-50/70 border border-emerald-100 text-[11px] text-slate-600 space-y-0.5">
+          <div class="font-bold text-[#0E7A3F]">Tampilan di sertifikat (<i>Place, date of birth</i>):</div>
+          <div id="previewTtlSertifikat" class="font-serif text-sm font-bold text-slate-900">-</div>
+        </div>
+
+        <p class="text-[11px] text-slate-500 leading-relaxed">
+          Pastikan penulisan Tempat dan Tanggal Lahir sudah sesuai KTP/Ijazah sebelum mencetak sertifikat PDF.
+        </p>
+
+        <div id="errorPopupTtl" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 text-[11px] font-bold"></div>
+
+        <div class="flex items-center justify-end gap-2 pt-2">
+          <button type="button" onclick="tutupModalInputTtlPublik()" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors">
+            Batal
+          </button>
+          <button type="submit" id="btnSubmitPopupTtl" class="px-5 py-2.5 rounded-xl bg-[#169C53] hover:bg-[#0E7A3F] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-all">
+            <i class="ri-printer-line text-sm"></i>
+            <span>Lanjutkan &amp; Unduh PDF</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  modal.addEventListener("click", (ev) => {
+    if (ev.target === modal) tutupModalInputTtlPublik();
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !modal.classList.contains("hidden")) {
+      tutupModalInputTtlPublik();
+    }
+  });
+
+  document.body.appendChild(modal);
+  return modal;
+}
+
+function updatePreviewTtlPopup() {
+  const preview = document.getElementById("previewTtlSertifikat");
+  if (!preview) return;
+
+  const tempatRaw = document.getElementById("inputPopupTempatLahir")?.value || "";
+  const tglIso = document.getElementById("inputPopupTanggalLahir")?.value || "";
+  const tempat = formatTempatLahirPublik(tempatRaw);
+  const tgl = formatTanggalLahirInggrisPublik(tglIso);
+
+  if (tempat && tgl) {
+    preview.textContent = `${tempat}, ${tgl}`;
+  } else if (tempat) {
+    preview.textContent = `${tempat}, ...`;
+  } else if (tgl) {
+    preview.textContent = `..., ${tgl}`;
+  } else {
+    preview.textContent = "-";
+  }
+}
+
+function bukaModalInputTtlPublik(m, jenisSertifikat) {
+  const modal = ensureModalInputTtlPublik();
+  const isSspect = String(jenisSertifikat).toUpperCase() === "SSPECT";
+
+  window.konteksPopupTtlSertifikat = { m, jenis: isSspect ? "SSPECT" : "TOEFL" };
+
+  const iconHeader = document.getElementById("iconHeaderPopupTtl");
+  const subHeader = document.getElementById("subHeaderPopupTtl");
+  const btnSubmit = document.getElementById("btnSubmitPopupTtl");
+  const inputTempat = document.getElementById("inputPopupTempatLahir");
+  const inputTgl = document.getElementById("inputPopupTanggalLahir");
+  const errorBox = document.getElementById("errorPopupTtl");
+
+  if (iconHeader) {
+    iconHeader.className = `w-10 h-10 rounded-xl ${isSspect ? "bg-sky-600" : "bg-[#169C53]"} text-white flex items-center justify-center text-lg shrink-0`;
+  }
+  if (subHeader) {
+    subHeader.textContent = `Untuk Sertifikat Resmi ${isSspect ? "SSPECT Placement Test" : "TOEFL Prediction Test"}`;
+  }
+  if (btnSubmit) {
+    btnSubmit.className = `px-5 py-2.5 rounded-xl ${isSspect ? "bg-sky-600 hover:bg-sky-700" : "bg-[#169C53] hover:bg-[#0E7A3F]"} text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-all`;
+  }
+
+  document.getElementById("infoPopupTtlNama").textContent = m.nama_mahasiswa || "-";
+  document.getElementById("infoPopupTtlNim").textContent = `NIM: ${m.nim || "-"} • ${m.program_studi || "-"}`;
+
+  if (inputTgl) {
+    inputTgl.max = getTodayIsoLokalPublik();
+  }
+
+  const parsed = parseTtlKeFormPublik(m.tempat_tanggal_lahir);
+  if (inputTempat) inputTempat.value = parsed.tempat || "";
+  if (inputTgl) inputTgl.value = parsed.tanggalIso || "";
+
+  if (errorBox) {
+    errorBox.textContent = "";
+    errorBox.classList.add("hidden");
+  }
+
+  updatePreviewTtlPopup();
+
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+  document.body.classList.add("overflow-hidden");
+
+  setTimeout(() => {
+    if (inputTempat) inputTempat.focus();
+  }, 50);
+}
+
+function tutupModalInputTtlPublik() {
+  const modal = document.getElementById("modalInputTtlSertifikat");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.classList.remove("flex");
+  document.body.classList.remove("overflow-hidden");
+}
+
+function submitPopupTtlDanCetak(e) {
+  e.preventDefault();
+
+  const tempatRaw = document.getElementById("inputPopupTempatLahir")?.value || "";
+  const tglIso = document.getElementById("inputPopupTanggalLahir")?.value || "";
+  const errorBox = document.getElementById("errorPopupTtl");
+
+  const tempat = formatTempatLahirPublik(tempatRaw);
+  const todayIso = getTodayIsoLokalPublik();
+
+  if (!tempat || !tglIso) {
+    if (errorBox) {
+      errorBox.textContent = "Tempat Lahir dan Tanggal Lahir wajib diisi lengkap.";
+      errorBox.classList.remove("hidden");
+    }
+    return;
+  }
+
+  if (tglIso > todayIso) {
+    if (errorBox) {
+      errorBox.textContent = "Tanggal Lahir tidak boleh melebihi tanggal hari ini.";
+      errorBox.classList.remove("hidden");
+    }
+    return;
+  }
+
+  const tglFormatted = formatTanggalLahirInggrisPublik(tglIso);
+  const ttlFinal = `${tempat}, ${tglFormatted}`;
+  const { m, jenis } = window.konteksPopupTtlSertifikat || {};
+
+  if (!m) {
+    tutupModalInputTtlPublik();
+    return;
+  }
+
+  m.tempat_tanggal_lahir = ttlFinal;
+  tutupModalInputTtlPublik();
+  cetakHalamanSertifikatResmiPublik(m, jenis, ttlFinal);
+}
+
 function unduhSertifikatPublik(jenisSertifikat) {
-  const m = window.dataMahasiswaCekSkorAktif;
+  const isSspect = String(jenisSertifikat).toUpperCase() === "SSPECT";
+  const m = isSspect
+    ? (window.dataMahasiswaSspectAktif || window.dataMahasiswaCekSkorAktif)
+    : (window.dataMahasiswaToeflAktif || window.dataMahasiswaCekSkorAktif);
+
   if (!m) return;
-  cetakHalamanSertifikatResmiPublik(m, jenisSertifikat);
+
+  if (isSspect) {
+    if (!m.skor_sspect || Number(m.skor_sspect) <= 0) {
+      alert("Sertifikat SSPECT belum tersedia karena skor SSPECT belum ada.");
+      return;
+    }
+  } else {
+    if (m.skor_toefl_akhir === null || m.skor_toefl_akhir < m.batas_lulus) {
+      alert(
+        m.skor_toefl_akhir === null
+          ? "Sertifikat TOEFL belum tersedia karena belum ada nilai TOEFL atau remedial."
+          : `Sertifikat TOEFL belum dapat diunduh. Skor tertinggi (${m.skor_toefl_akhir}) belum mencapai batas lulus (${m.batas_lulus}), menunggu nilai remedial lulus.`
+      );
+      return;
+    }
+  }
+
+  bukaModalInputTtlPublik(m, isSspect ? "SSPECT" : "TOEFL");
 }
 
 function formatProgramStudySertifikatPublik(prodiRaw) {
@@ -942,13 +1265,13 @@ function formatProgramStudySertifikatPublik(prodiRaw) {
     .replace(/\b\w/g, c => c.toUpperCase());
 }
 
-function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL") {
+function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL", ttlOverride = "") {
   const isSspect = String(jenisSertifikat).toUpperCase() === "SSPECT";
 
   const jenisTesText = isSspect ? "SSPECT Placement Test" : "Toefl Prediction Test";
   const defaultKodeSurat = isSspect ? "SSPECT" : "TOEFL-P";
   const nomor = m.nomor_sertifikat || `0355 / PL7.18 / UPA.BAHASA / ${defaultKodeSurat} / ${new Date().getFullYear()}`;
-  const ttl = m.tempat_tanggal_lahir || "Samarinda, -";
+  const ttl = ttlOverride || m.tempat_tanggal_lahir || "Samarinda, -";
   const tglTes = m.tanggal_tes || "04 May 2026";
   const prodiCantik = formatProgramStudySertifikatPublik(m.program_studi);
 
@@ -1014,13 +1337,20 @@ function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL") {
     return;
   }
 
+  const namaSafe = escapeHtmlPublik(m.nama_mahasiswa);
+  const nimSafe = escapeHtmlPublik(m.nim);
+  const nomorSafe = escapeHtmlPublik(nomor);
+  const ttlSafe = escapeHtmlPublik(ttl);
+  const prodiSafe = escapeHtmlPublik(prodiCantik);
+  const tglTesSafe = escapeHtmlPublik(tglTes);
+
   win.document.write(`
     <!DOCTYPE html>
     <html lang="id">
     <head>
       <meta charset="UTF-8" />
-      <title>Sertifikat ${isSspect ? "SSPECT" : "TOEFL"} - ${m.nama_mahasiswa} (${m.nim})</title>
-      <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+      <title>Sertifikat ${isSspect ? "SSPECT" : "TOEFL"} - ${namaSafe} (${nimSafe})</title>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"><\/script>
       <style>
         @page {
           size: A4 landscape;
@@ -1256,7 +1586,7 @@ function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL") {
     <body>
       <div class="toolbar-cetak">
         <div>
-          <strong>Sertifikat Resmi ${isSspect ? "SSPECT" : "TOEFL"}</strong> &mdash; ${m.nama_mahasiswa} (${m.nim})
+          <strong>Sertifikat Resmi ${isSspect ? "SSPECT" : "TOEFL"}</strong> &mdash; ${namaSafe} (${nimSafe})
         </div>
         <button type="button" onclick="window.print()">Cetak / Simpan PDF (A4 Landscape)</button>
       </div>
@@ -1279,7 +1609,7 @@ function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL") {
           <div class="cert-body">
             <div class="cert-title">
               <h1>CERTIFICATE OF ACHIEVEMENT</h1>
-              <div class="no-surat">No : ${nomor}</div>
+              <div class="no-surat">No : ${nomorSafe}</div>
             </div>
 
             <div class="presented-to">This is presented to</div>
@@ -1288,27 +1618,27 @@ function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL") {
               <tr>
                 <td class="lbl">Name</td>
                 <td class="sep">:</td>
-                <td class="val-name">${m.nama_mahasiswa}</td>
+                <td class="val-name">${namaSafe}</td>
               </tr>
               <tr>
                 <td class="lbl">NIM</td>
                 <td class="sep">:</td>
-                <td>${m.nim}</td>
+                <td>${nimSafe}</td>
               </tr>
               <tr>
                 <td class="lbl">Place, date of birth</td>
                 <td class="sep">:</td>
-                <td>${ttl}</td>
+                <td>${ttlSafe}</td>
               </tr>
               <tr>
                 <td class="lbl">Program Study</td>
                 <td class="sep">:</td>
-                <td>${prodiCantik}</td>
+                <td>${prodiSafe}</td>
               </tr>
               <tr>
                 <td class="lbl">Date of test taken</td>
                 <td class="sep">:</td>
-                <td>${tglTes}</td>
+                <td>${tglTesSafe}</td>
               </tr>
             </table>
 
@@ -1320,7 +1650,7 @@ function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL") {
 
             <div class="bottom-sign-row">
               <div class="ttd-box">
-                <div>Samarinda, ${tglTes}</div>
+                <div>Samarinda, ${tglTesSafe}</div>
                 <div>Head of UPA. Bahasa</div>
                 <div class="ttd-space"></div>
                 <div><b><u>Dwi Titi Maesaroh, S.Pd., M.Pd.</u></b></div>
@@ -1344,14 +1674,14 @@ function cetakHalamanSertifikatResmiPublik(m, jenisSertifikat = "TOEFL") {
 
       <script>
         new QRCode(document.getElementById("qrcodeContainer"), {
-          text: "${urlValidasi}",
+          text: ${JSON.stringify(urlValidasi)},
           width: 68,
           height: 68,
           colorDark: "#0f172a",
           colorLight: "#ffffff",
           correctLevel: QRCode.CorrectLevel.M
         });
-      </script>
+      <\/script>
     </body>
     </html>
   `);
