@@ -2641,7 +2641,7 @@ function muatLogoProporsional(src, maxSizeMm = 21) {
   });
 }
 
-// --- GENERATE DAFTAR HADIR PDF (FORMAT RESMI POLNES + TTD ZIG-ZAG + 1 HALAMAN A4) ---
+// --- GENERATE DAFTAR HADIR PDF (FORMAT RESMI POLNES + TTD RAPI TEGAS + 1 HALAMAN A4) ---
 async function bukaPreviewPDF(jadwalId) {
   try {
     const { data: jadwalData, error: jadwalErr } = await window.supabaseClient
@@ -2754,7 +2754,7 @@ async function bukaPreviewPDF(jadwalId) {
       doc.text(String(nilai), marginLeft + 20, y);
     });
 
-    // --- TABEL DAFTAR HADIR (No | Nama | Nim | Tanda Tangan zig-zag 2 kolom) ---
+    // --- TABEL DAFTAR HADIR (No | Nama | Nim | Tanda Tangan 2 kolom rapi & tegas) ---
     const bodyRows = pesertaData.map((p, index) => [
       String(index + 1),
       formatTitleCaseIndo(p.nama || '-'),
@@ -2763,23 +2763,36 @@ async function bukaPreviewPDF(jadwalId) {
       ''
     ]);
 
-    // Tambah hingga 3 baris kosong untuk peserta susulan jika jumlah < 30 (seperti template Excel)
-    const jumlahBarisKosong = pesertaData.length < 30
-      ? Math.min(3, 30 - pesertaData.length)
-      : 0;
+    // Aturan baris kosong tambahan untuk peserta susulan:
+    // - >= 30 mahasiswa      : 0 baris kosong (tidak dilebihkan)
+    // - 25 s.d. 29 mahasiswa : tambah sampai pas 30 (25->+5, 26->+4, 27->+3, 28->+2, 29->+1)
+    // - < 25 mahasiswa       : cukup 5 baris kosong (mis. 10->15, 23->28, 24->29)
+    const jumlahBarisKosong = pesertaData.length >= 30
+      ? 0
+      : (pesertaData.length >= 25 ? 30 - pesertaData.length : 5);
     for (let i = 0; i < jumlahBarisKosong; i++) {
       bodyRows.push(['', '', '', '', '']);
     }
 
+    // Mode garis Tanda Tangan:
+    // - 'paired' = kotak sejajar per 2 baris sesuai contoh Excel (30 baris = tepat 30 kotak seragam)
+    // - 'zigzag' = garis horizontal selang-seling 1 baris (tegas tanpa putus)
+    const MODE_TTD = 'paired';
+
     const totalRows = bodyRows.length;
     const rowHeightMm = totalRows <= 24 ? 6.2 : (totalRows <= 27 ? 5.8 : 5.5);
-    const THIN = 0.2;
-    const THICK = 0.55;
+    const THIN = 0.3;
+    const THICK = 0.6;
 
     const autoTableFn = doc.autoTable || window.jspdf.jsAutoTable;
     if (typeof autoTableFn !== 'function') {
       throw new Error("Library autoTable tidak terdeteksi.");
     }
+
+    // Simpan koordinat sel per halaman agar seluruh garis digambar ulang di didDrawPage
+    // setelah background putih selesai dirender (mencegah garis hilang/tertimpa/putus-putus)
+    let pageHeadCells = [];
+    let pageBodyRows = {};
 
     doc.autoTable({
       startY: 72.5,
@@ -2823,77 +2836,145 @@ async function bukaPreviewPDF(jadwalId) {
         4: { cellWidth: 28, halign: 'center' }
       },
       didDrawCell: (data) => {
-        const { x, y, width, height } = data.cell;
-        const col = data.column.index;
-        doc.setDrawColor(0, 0, 0);
-
         if (data.section === 'head') {
-          // Garis atas & bawah header tebal
-          doc.setLineWidth(THICK);
-          doc.line(x, y, x + width, y);
-          doc.line(x, y + height, x + width, y + height);
-
-          // Garis vertikal kiri (luar kiri tebal, pemisah kolom tipis)
-          doc.setLineWidth(col === 0 ? THICK : THIN);
-          doc.line(x, y, x, y + height);
-
-          // Garis luar kanan tebal pada sel Tanda Tangan (colSpan: 2)
-          if (col === 3) {
-            doc.setLineWidth(THICK);
-            doc.line(x + width, y, x + width, y + height);
-          }
+          pageHeadCells.push({
+            col: data.column.index,
+            x: data.cell.x,
+            y: data.cell.y,
+            w: data.cell.width,
+            h: data.cell.height
+          });
           return;
         }
 
         if (data.section === 'body') {
-          const rowIdx = data.row.index;
-          const isLastRow = rowIdx === totalRows - 1;
-
-          // Garis vertikal kiri (luar kiri tebal, dalam tipis)
-          doc.setLineWidth(col === 0 ? THICK : THIN);
-          doc.line(x, y, x, y + height);
-
-          // Garis vertikal luar kanan tebal
-          if (col === 4) {
-            doc.setLineWidth(THICK);
-            doc.line(x + width, y, x + width, y + height);
+          const rIdx = data.row.index;
+          if (!pageBodyRows[rIdx]) {
+            pageBodyRows[rIdx] = {
+              rowIndex: rIdx,
+              y: data.cell.y,
+              h: data.cell.height,
+              cols: {}
+            };
           }
-
-          // Garis horizontal bawah (zig-zag pada kolom Tanda Tangan)
-          if (col <= 2) {
-            doc.setLineWidth(isLastRow ? THICK : THIN);
-            doc.line(x, y + height, x + width, y + height);
-          } else if (col === 3) {
-            // Sub-kolom kiri: garis bawah setelah baris genap (No 2, 4, 6, ...) dan baris terakhir
-            if (isLastRow || rowIdx % 2 === 1) {
-              doc.setLineWidth(isLastRow ? THICK : THIN);
-              doc.line(x, y + height, x + width, y + height);
-            }
-          } else if (col === 4) {
-            // Sub-kolom kanan: garis bawah setelah baris ganjil (No 1, 3, 5, ...) dan baris terakhir
-            if (isLastRow || rowIdx % 2 === 0) {
-              doc.setLineWidth(isLastRow ? THICK : THIN);
-              doc.line(x, y + height, x + width, y + height);
-            }
+          pageBodyRows[rIdx].cols[data.column.index] = {
+            x: data.cell.x,
+            w: data.cell.width
+          };
+          if (data.cell.height > pageBodyRows[rIdx].h) {
+            pageBodyRows[rIdx].h = data.cell.height;
           }
         }
+      },
+      didDrawPage: () => {
+        doc.setDrawColor(0, 0, 0);
+        doc.setLineCap('square');
+
+        // 1. Gambar seluruh garis HEADER (utuh & tegas)
+        if (pageHeadCells.length > 0) {
+          const headTop = Math.min(...pageHeadCells.map(c => c.y));
+          const headBottom = Math.max(...pageHeadCells.map(c => c.y + c.h));
+          const headLeft = Math.min(...pageHeadCells.map(c => c.x));
+          const headRight = Math.max(...pageHeadCells.map(c => c.x + c.w));
+
+          doc.setLineWidth(THICK);
+          doc.line(headLeft, headTop, headRight, headTop);
+          doc.line(headLeft, headBottom, headRight, headBottom);
+          doc.line(headLeft, headTop, headLeft, headBottom);
+          doc.line(headRight, headTop, headRight, headBottom);
+
+          doc.setLineWidth(THIN);
+          pageHeadCells.forEach((c) => {
+            if (c.col > 0) {
+              doc.line(c.x, headTop, c.x, headBottom);
+            }
+          });
+        }
+
+        // 2. Gambar seluruh garis BODY + kolom Tanda Tangan dalam satu lintasan
+        const pageRows = Object.values(pageBodyRows).sort((a, b) => a.rowIndex - b.rowIndex);
+        if (pageRows.length > 0) {
+          const sample = pageRows[0].cols;
+          const x0 = sample[0] ? sample[0].x : marginLeft;
+          const x1 = sample[1] ? sample[1].x : x0 + 11;
+          const x2 = sample[2] ? sample[2].x : x1 + 82;
+          const x3 = sample[3] ? sample[3].x : x2 + 31;
+          const x4 = sample[4] ? sample[4].x : x3 + 28;
+          const x5 = sample[4] ? sample[4].x + sample[4].w : x4 + 28;
+
+          const bodyTop = pageRows[0].y;
+          const lastRowObj = pageRows[pageRows.length - 1];
+          const bodyBottom = lastRowObj.y + lastRowObj.h;
+
+          // Garis horizontal internal (tidak pernah tertimpa fillColor putih baris berikutnya)
+          doc.setLineWidth(THIN);
+          for (let i = 0; i < pageRows.length - 1; i++) {
+            const r = pageRows[i];
+            const yLine = r.y + r.h;
+            const noUrut = r.rowIndex + 1;
+
+            // Kolom No | Nama | Nim: selalu bergaris tegas di tiap baris
+            doc.line(x0, yLine, x3, yLine);
+
+            // Kolom Tanda Tangan
+            if (MODE_TTD === 'paired') {
+              // Sejajar per 2 baris sesuai contoh Excel: 30 baris = 15 pasang x 2 = tepat 30 kotak
+              if (noUrut % 2 === 0) {
+                doc.line(x3, yLine, x5, yLine);
+              }
+            } else {
+              // Zig-zag selang-seling 1 baris
+              if (noUrut % 2 === 0) {
+                doc.line(x3, yLine, x4, yLine); // kiri tutup di baris genap
+              } else {
+                doc.line(x4, yLine, x5, yLine); // kanan tutup di baris ganjil
+              }
+            }
+          }
+
+          // Garis vertikal utuh dari atas ke bawah
+          doc.setLineWidth(THIN);
+          doc.line(x1, bodyTop, x1, bodyBottom); // pemisah No | Nama
+          doc.line(x2, bodyTop, x2, bodyBottom); // pemisah Nama | Nim
+          doc.line(x3, bodyTop, x3, bodyBottom); // pemisah Nim | Tanda Tangan
+          doc.line(x4, bodyTop, x4, bodyBottom); // pemisah tengah Tanda Tangan kiri | kanan
+
+          // Bingkai luar kiri, kanan, dan bawah tebal
+          doc.setLineWidth(THICK);
+          doc.line(x0, bodyTop, x0, bodyBottom);
+          doc.line(x5, bodyTop, x5, bodyBottom);
+          doc.line(x0, bodyBottom, x5, bodyBottom);
+        }
+
+        // Reset agar halaman berikutnya (bila multi-halaman) tergambar bersih
+        pageHeadCells = [];
+        pageBodyRows = {};
       }
     });
 
-    // --- TANDA TANGAN PENGAWAS ---
-    let finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 6 : 120;
+    // --- TANDA TANGAN PENGAWAS (DIGESER KE KANAN, SEJAJAR KOLOM TANDA TANGAN) ---
+    let finalY = doc.lastAutoTable ? doc.lastAutoTable.finalY + 8 : 120;
     if (finalY + 23 > 287) {
       doc.addPage();
       finalY = 20;
     }
 
-    const xPengawas = 112; // sejajar area kolom Nim & Tanda Tangan
+    const xPengawas = 139; // tepat sejajar tepi kiri kolom Tanda Tangan (15+11+82+31 = 139 mm)
+    const lebarBlokPengawas = pageRight - xPengawas; // 56 mm (rata tepi kanan tabel di 195 mm)
     doc.setTextColor(0, 0, 0);
     doc.setFont("times", "normal");
     doc.setFontSize(10);
+
+    const lebarTitik = doc.getTextWidth(".") || 0.88;
+    const labelNip = "Nip";
+    const titikNama = ".".repeat(Math.max(10, Math.floor(lebarBlokPengawas / lebarTitik)));
+    const titikNip = ".".repeat(
+      Math.max(5, Math.floor((lebarBlokPengawas - doc.getTextWidth(labelNip)) / lebarTitik))
+    );
+
     doc.text("Pengawas,", xPengawas, finalY);
-    doc.text("................................................", xPengawas, finalY + 16);
-    doc.text("Nip.............................................", xPengawas, finalY + 20.5);
+    doc.text(titikNama, xPengawas, finalY + 16);
+    doc.text(labelNip + titikNip, xPengawas, finalY + 20.5);
 
     // --- TAMPILKAN DI MODAL PRATINJAU ---
     const pdfBlob = doc.output('blob');
