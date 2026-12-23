@@ -17,6 +17,7 @@
  *  + FIX REGEX KODE KELAS DALAM KURUNG ("2A (TI)", "2A (TK)", "2A (TIM)", "2C (TRK)")
  *  + BATAS AMAN KOLOM SHEETJS (ANTI KOLOM HANTU > 80) + PAGINATION SUPABASE > 1000 BARIS
  *  + VALIDASI BATCH CEPAT & INSERT PER BATCH (250 BARIS) + PERINGATAN KELAS > 30 MHS
+ *  + REKAP JADWAL (TOEFL & SSPECT) MULTI-PERIODE + MATRIX PDF POLNES (SKIP REMEDIAL)
  */
 
 let uploadedMahasiswaList = [];
@@ -412,6 +413,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   await loadAntreanDariSupabase();
   await loadHistoriJadwalDariSupabase();
+  ensureTombolRekapDiHistori();
 
   const fileInput = document.getElementById('excelFileInput');
   if (fileInput) {
@@ -2464,7 +2466,28 @@ async function kunciSesiUjianKeSupabase() {
 
     if (deleteErr) throw deleteErr;
 
-    alert("Sesi ujian berhasil dikunci dan disimpan ke database!");
+    let catatanRekap = '';
+    try {
+      const hasilRekap = await sinkronkanRekapSaatKunciSesi({
+        jadwalId,
+        jenisTes,
+        tanggal,
+        sesi,
+        ruangLab: ruangLabDipilih,
+        namaKelas: kelasFinal,
+        jumlahMhs: jumlahDipilih,
+        mahasiswaTerpilih
+      });
+      if (hasilRekap && hasilRekap.tableMissing) {
+        catatanRekap = '\n\nCatatan: Rekap Jadwal belum tersinkron karena tabel Supabase belum dibuat (jalankan sql_rekap_jadwal.sql).';
+      } else if (hasilRekap && hasilRekap.errorMsg) {
+        catatanRekap = `\n\nCatatan: Sesi terkunci, tetapi sinkron Rekap Jadwal gagal (${hasilRekap.errorMsg}). Anda dapat menariknya nanti dari tombol "Tarik Jadwal Lama" di modal Rekap Jadwal.`;
+      }
+    } catch (rekapErr) {
+      catatanRekap = `\n\nCatatan: Sesi terkunci, tetapi sinkron Rekap Jadwal gagal (${rekapErr.message}).`;
+    }
+
+    alert("Sesi ujian berhasil dikunci dan disimpan ke database!" + catatanRekap);
 
     selectedKelasFilter = '';
     sembunyikanPanelDetailKelas();
@@ -2496,6 +2519,7 @@ async function hapusAntreanSupabase() {
 }
 
 async function loadHistoriJadwalDariSupabase() {
+  ensureTombolRekapDiHistori();
   const tbody = document.getElementById('tabelHistoriJadwalBody');
   if (!tbody) return;
 
@@ -2539,13 +2563,14 @@ async function loadHistoriJadwalDariSupabase() {
         </td>
       </tr>
     `).join('');
+    ensureTombolRekapDiHistori();
   } catch (err) {
     console.error("Gagal memuat histori jadwal:", err);
   }
 }
 
 async function hapusHistoriJadwal(id) {
-  if (!confirm("Hapus histori sesi ini? Peserta di dalam sesi ini juga akan dihapus.")) return;
+  if (!confirm("Hapus histori sesi ini? Peserta di dalam sesi ini juga akan dihapus.\n\nJika sesi ini ada di Rekap Jadwal periode AKTIF, barisnya ikut dihapus (periode arsip/SELESAI tetap aman).")) return;
 
   try {
     await window.supabaseClient.from('peserta_ujian').delete().eq('jadwal_id', id);
@@ -2553,6 +2578,7 @@ async function hapusHistoriJadwal(id) {
 
     if (error) throw error;
 
+    await hapusItemRekapSaatHapusHistori(id);
     await loadHistoriJadwalDariSupabase();
     alert("Histori berhasil dihapus.");
   } catch (err) {
@@ -3545,9 +3571,21 @@ async function eksekusiSimpanEditHistori() {
       }
     }
 
+    let catatanRekap = '';
+    try {
+      const hasilRekap = await sinkronkanRekapSaatEditHistori(lama, baru);
+      if (hasilRekap && hasilRekap.archived) {
+        catatanRekap = '\n\nCatatan: Periode Rekap Jadwal untuk sesi ini sudah berstatus SELESAI (arsip), sehingga tampilan arsip tidak diubah otomatis.';
+      } else if (hasilRekap && hasilRekap.errorMsg) {
+        catatanRekap = `\n\nCatatan: Perubahan jadwal utama tersimpan, tetapi sinkron Rekap Jadwal gagal (${hasilRekap.errorMsg}).`;
+      }
+    } catch (rekapErr) {
+      catatanRekap = `\n\nCatatan: Perubahan jadwal utama tersimpan, tetapi sinkron Rekap Jadwal gagal (${rekapErr.message}).`;
+    }
+
     tutupModalEditHistori();
     await loadHistoriJadwalDariSupabase();
-    alert('Perubahan jadwal berhasil disimpan!');
+    alert('Perubahan jadwal berhasil disimpan!' + catatanRekap);
   } catch (err) {
     batalSimpanEditHistori();
     tampilkanErrorEditHistori('Gagal menyimpan perubahan: ' + err.message);
@@ -3559,4 +3597,1833 @@ async function eksekusiSimpanEditHistori() {
     }
     if (btnBatal) btnBatal.disabled = false;
   }
+}
+
+
+/* ============================================================================
+ * MODUL REKAP JADWAL (TOEFL & SSPECT) + MULTI-PERIODE + MATRIX PDF POLNES
+ * (Skip REMEDIAL | Terpisah dari delete jadwal_log di modul hasil tes)
+ * ============================================================================ */
+
+const REKAP_JENIS_TES_SUPPORTED = ['TOEFL', 'SSPECT'];
+
+const PRODI_REKAP_LABEL_MAP = {
+  TRKBA: 'D-IV TEKNOLOGI REKAYASA KONSTRUKSI BANGUNAN AIR',
+  TRKBG: 'D-IV TEKNOLOGI REKAYASA KONSTRUKSI BANGUNAN GEDUNG',
+  RJJ: 'D-IV REKAYASA JALAN DAN JEMBATAN',
+  UPW: 'D-IV USAHA PERJALANAN WISATA',
+  PAR: 'D-III PARIWISATA',
+  AKM: 'D-IV AKUNTANSI MANAJERIAL',
+  AK: 'D-III AKUNTANSI',
+  KPB: 'D-IV KEUANGAN PERBANKAN',
+  MP: 'D-IV MANAJEMEN PEMASARAN',
+  BD: 'D-IV BISNIS DIGITAL',
+  KPNK: 'D-III KPNK',
+  TEK: 'D-III TEKNIKA',
+  NAU: 'D-III NAUTIKA',
+  TIM: 'D-IV TEKNIK INFORMATIKA MULTIMEDIA',
+  TI: 'D-III TEKNIK INFORMATIKA',
+  TK: 'D-III TEKNIK KOMPUTER',
+  TRK: 'D-IV TEKNOLOGI REKAYASA KOMPUTER',
+  DPKS: 'D-IV DESAIN PRODUK KAYU DAN SERAT',
+  ABG: 'D-IV ARSITEKTUR BANGUNAN GEDUNG',
+  POK: 'D-III PETRO & OLEO',
+  TKI: 'D-IV TEKNOLOGI KIMIA INDUSTRI',
+  PPM: 'D-III PERAWATAN DAN PERBAIKAN MESIN',
+  TAB: 'D-III TEKNIK ALAT BERAT',
+  TMPP: 'D-IV TEKNIK MESIN PRODUKSI DAN PERAWATAN',
+  TRPE: 'D-IV TEKNOLOGI REKAYASA PEMBANGKIT ENERGI'
+};
+
+let stateRekapJadwal = {
+  jenisTes: 'TOEFL',
+  periodeList: [],
+  periodeDipilihId: null,
+  itemList: [],
+  missingJadwalLogs: [],
+  viewMode: 'tabel', // 'tabel' | 'pdf'
+  showSettings: false,
+  sedangLoading: false,
+  sedangMenyimpan: false,
+  editingItemId: null,
+  pdfObjectUrl: null,
+  pdfDoc: null,
+  countsByJenis: { TOEFL: 0, SSPECT: 0 }
+};
+
+function isJenisTesRekapSupported(jenisTes) {
+  const j = normalisasiTeks(jenisTes).toUpperCase();
+  if (!j || j.includes('REMEDIAL') || j.includes('REMIDI')) return false;
+  return REKAP_JENIS_TES_SUPPORTED.includes(j);
+}
+
+function isTabelRekapBelumAdaError(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || err.details || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    ((msg.includes('periode_jadwal') || msg.includes('rekap_jadwal_item')) &&
+      (msg.includes('does not exist') || msg.includes('could not find the table') || msg.includes('relation')))
+  );
+}
+
+function normalisasiTanggalIso(val) {
+  const s = normalisasiTeks(val);
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : s;
+}
+
+function ekstrakWaktuDariSesi(sesiStr) {
+  const s = normalisasiTeks(sesiStr);
+  if (!s) return '-';
+  const mKurung = s.match(/\(([^)]+)\)/);
+  const inner = (mKurung ? mKurung[1] : s)
+    .replace(/\bWITA\b|\bWIB\b|\bWIT\b/gi, '')
+    .replace(/\s*[-–—]\s*/g, ' - ')
+    .replace(/:/g, '.')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return inner || s;
+}
+
+function parseMenitMulaiWaktu(waktuStr) {
+  const m = String(waktuStr || '').match(/(\d{1,2})[.:](\d{2})/);
+  if (!m) return 9999;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+function formatTanggalIndoUpper(tanggalStr) {
+  const namaHari = ['MINGGU', 'SENIN', 'SELASA', 'RABU', 'KAMIS', 'JUMAT', 'SABTU'];
+  const namaBulan = [
+    '', 'JANUARI', 'FEBRUARI', 'MARET', 'APRIL', 'MEI', 'JUNI',
+    'JULI', 'AGUSTUS', 'SEPTEMBER', 'OKTOBER', 'NOVEMBER', 'DESEMBER'
+  ];
+  const iso = normalisasiTanggalIso(tanggalStr);
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) {
+    return { hari: '-', tanggalPendek: normalisasiTeks(tanggalStr).toUpperCase() || '-', tahun: String(new Date().getFullYear()) };
+  }
+  const tahun = parseInt(m[1], 10);
+  const bulan = parseInt(m[2], 10);
+  const hariAngka = parseInt(m[3], 10);
+  const dt = new Date(tahun, bulan - 1, hariAngka);
+  return {
+    hari: namaHari[dt.getDay()] || '-',
+    tanggalPendek: `${hariAngka} ${namaBulan[bulan] || m[2]} ${tahun}`,
+    tahun: String(tahun)
+  };
+}
+
+function formatTanggalSuratIndo(tanggalStr) {
+  const info = formatHariTanggalIndo(normalisasiTanggalIso(tanggalStr));
+  return info.tanggal || normalisasiTeks(tanggalStr) || '-';
+}
+
+function normalisasiKodeLabRekap(ruangLab) {
+  const u = normalisasiTeks(ruangLab).toUpperCase();
+  if (u.includes('LAB B') || u === 'B') return 'LAB B';
+  if (u.includes('LAB A') || u === 'A') return 'LAB A';
+  return u || 'LAB A';
+}
+
+function ekstrakSuffixKelasTanpaKodeProdi(tokenKelas, entryProdi) {
+  let clean = normalisasiTeks(tokenKelas).toUpperCase();
+  if (!clean) return '';
+
+  // Buang kode prodi di dalam tanda kurung, mis. "6A (TI)" -> "6A"
+  clean = clean.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  // Buang penanda jenjang seperti D-III / D-IV / D3 / D4 agar tidak menyisakan token "D" / "III"
+  clean = clean.replace(/\bD\s*[-]?\s*(?:III|IV|3|4)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  if (entryProdi) {
+    const tokensBuang = new Set([entryProdi.kode.toUpperCase()]);
+    if (entryProdi.kode === 'KPB') tokensBuang.add('KP');
+    if (entryProdi.kode === 'AKM') tokensBuang.add('AKMEN');
+    if (entryProdi.kode === 'RJJ') tokensBuang.add('TRJJ');
+    if (entryProdi.kode === 'TRKBA') tokensBuang.add('RKBA');
+    if (entryProdi.kode === 'PAR') tokensBuang.add('PARIWISATA');
+    tokensBuang.add('D3');
+    tokensBuang.add('D4');
+
+    const parts = clean.split(/[\s\-]+/).filter(Boolean);
+    const filtered = parts.filter(p => !tokensBuang.has(p));
+    clean = filtered.join(' ').trim();
+  }
+
+  return clean || normalisasiTeks(tokenKelas).toUpperCase();
+}
+
+function formatLabelKelasUntukRekapPdf(namaKelas, programStudi = '') {
+  const kelasRaw = normalisasiTeks(namaKelas).toUpperCase();
+  const prodiList = String(programStudi || '')
+    .split(/\s*\/\s*/)
+    .map(s => normalisasiTeks(s))
+    .filter(Boolean);
+
+  // Jika manual / S2 tanpa prodi D3/D4, tampilkan apa adanya
+  const isS2 = /^S\s*2\b/i.test(kelasRaw) || prodiList.some(p => /^S\s*2\b/i.test(p));
+  if (isS2) return kelasRaw;
+
+  const entryProdi = prodiList.length === 1
+    ? cariEntryProdiDariTeks(prodiList[0])
+    : (prodiList.length === 0 ? cariEntryProdiDariTeks(kelasRaw) : null);
+
+  if (!entryProdi) {
+    if (prodiList.length > 1) return kelasRaw;
+    return kelasRaw || '-';
+  }
+
+  let prefixProdi = PRODI_REKAP_LABEL_MAP[entryProdi.kode];
+  if (entryProdi.kode === 'TL') {
+    const j = deteksiJenjangDariTeks(prodiList[0] || '', kelasRaw) || 'D3';
+    prefixProdi = `${j === 'D4' ? 'D-IV' : 'D-III'} TEKNIK LISTRIK`;
+  }
+  if (!prefixProdi) {
+    const rawVal = (prodiList[0] || entryProdi.value || '').toUpperCase();
+    prefixProdi = rawVal.replace(/^D4\s*-\s*/, 'D-IV ').replace(/^D3\s*-\s*/, 'D-III ');
+  }
+
+  const tokensKelas = splitDaftarKelas(kelasRaw);
+  if (tokensKelas.length === 0) return prefixProdi;
+
+  const suffixes = [...new Set(
+    tokensKelas.map(tok => ekstrakSuffixKelasTanpaKodeProdi(tok, entryProdi)).filter(Boolean)
+  )];
+
+  return suffixes.length > 0 ? `${prefixProdi} ${suffixes.join(', ')}` : prefixProdi;
+}
+
+function defaultMetaPeriodeJadwal(jenisTes, urutanPeriode = 1) {
+  const j = String(jenisTes || 'TOEFL').toUpperCase();
+  const tahun = new Date().getFullYear();
+  const today = new Date().toISOString().split('T')[0];
+
+  if (j === 'SSPECT') {
+    return {
+      jenis_tes: 'SSPECT',
+      nama_periode: `Periode SSPECT ${tahun} (${urutanPeriode})`,
+      status: 'AKTIF',
+      judul_pemberitahuan: `PEMBERITAHUAN TES SSPECT POLNES ${tahun}`,
+      judul_tabel: `JADWAL TEST SSPECT POLNES ${tahun}`,
+      nomor_sk: 'NO.028/PL.7.KL/2012',
+      teks_pengantar:
+        `DIINFORMASIKAN KEPADA SELURUH MAHASISWA POLITEKNIK NEGERI SAMARINDA BAHWA UPA. BAHASA MENYELENGGARAKAN TES SSPECT SEBAGAI BAGIAN DARI PENILAIAN DAN PEMETAAN KOMPETENSI BAHASA INGGRIS MAHASISWA.\n\n` +
+        `BERIKUT ADALAH JADWAL PELAKSANAAN TES SSPECT BAGI SELURUH KELAS YANG TERDAFTAR PADA PERIODE INI.`,
+      catatan_bawah:
+        `* Mahasiswa/i WAJIB membawa Kartu Mahasiswa ke dalam ruangan tes.\n` +
+        `* SSPECT dilaksanakan secara CBT, maka harap datang 15 menit sebelum tes dilaksanakan.\n` +
+        `* Jadwal dapat berubah apabila kondisi di Politeknik Negeri Samarinda tidak memungkinkan diadakan SSPECT.\n` +
+        `* Mohon meminta izin kepada dosen yang mengajar pada hari diadakan SSPECT seminggu sebelumnya.\n` +
+        `* Bila ada kelas yang belum ada di jadwal, dapat menghubungi UPA. Bahasa sesegera mungkin.`,
+      kota_surat: 'Samarinda',
+      tanggal_surat: today,
+      jabatan_penandatangan: 'KUPA. Bahasa',
+      nama_penandatangan: 'Sektalonir Oscarini Wati Bhakti, M.Pd',
+      nip_penandatangan: '19780212 200312 2 002'
+    };
+  }
+
+  return {
+    jenis_tes: 'TOEFL',
+    nama_periode: `Periode TOEFL ${tahun} (${urutanPeriode})`,
+    status: 'AKTIF',
+    judul_pemberitahuan: `PEMBERITAHUAN TES TOEFL POLNES ${tahun}`,
+    judul_tabel: `JADWAL TEST TOEFL POLNES ${tahun}`,
+    nomor_sk: 'NO.028/PL.7.KL/2012',
+    teks_pengantar:
+      `DIINFORMASIKAN KEPADA SELURUH MAHASISWA POLITEKNIK NEGERI SAMARINDA BAHWA BERDASARKAN SURAT KEPUTUSAN DIREKTUR POLITEKNIK NEGERI SAMARINDA NO.028/PL.7.KL/2012 TENTANG KEWAJIBAN MAHASISWA MEMILIKI KOMPETENSI BAHASA INGGRIS DENGAN INDIKATOR SKOR TOEFL. TARGET NILAI TOEFL MAHASISWA RATA-RATA 450, SEDANGKAN SYARAT UNTUK MENGIKUTI WISUDA BAGI MAHASISWA PROGRAM D3 ADALAH 400, BAGI MAHASISWA PROGRAM SARJANA SAINS TERAPAN (SST) ADALAH 430, SEDANGKAN UNTUK MAHASISWA MAGISTER TERAPAN S2 ADALAH 475. MAHASISWA TINGKAT AKHIR AKAN MENDAPATKAN TIGA KALI KESEMPATAN MENGIKUTI TOEFL TANPA DIPUNGUT BAYARAN SEHINGGA DIHARAPKAN MAHASISWA TINGKAT AKHIR MEMPERSIAPKAN DIRI DALAM MENGIKUTI TES TOEFL PREDICTION INI.\n\n` +
+      `BERKAITAN DENGAN HAL TERSEBUT MAKA POLITEKNIK NEGERI SAMARINDA MELALUI UPA. BAHASA MENYELENGGARAKAN TES TOEFL YANG WAJIB DIIKUTI OLEH SELURUH MAHASISWA POLITEKNIK NEGERI SAMARINDA. BERIKUT ADALAH JADWAL TOEFL UNTUK MAHASISWA SEMESTER AKHIR DIPLOMA III DAN IV, MAHASISWA SEMESTER EMPAT DIPLOMA IV, DAN MAHASISWA SEMESTER ENAM DIPLOMA IV SERTA MAHASISWA TINGKAT AKHIR MAGISTER TERAPAN S2.`,
+    catatan_bawah:
+      `* Mahasiswa/i WAJIB membawa Kartu Mahasiswa ke dalam ruangan tes.\n` +
+      `* TOEFL dilaksanakan secara CBT, maka harap datang 15 menit sebelum tes dilaksanakan.\n` +
+      `* Jadwal dapat berubah apabila kondisi di Politeknik Negeri Samarinda tidak memungkinkan diadakan TOEFL.\n` +
+      `* Mohon meminta izin kepada dosen yang mengajar pada hari diadakan TOEFL seminggu sebelumnya.\n` +
+      `* Bila ada kelas yang belum ada di jadwal, dapat menghubungi UPA. Bahasa sesegera mungkin.`,
+    kota_surat: 'Samarinda',
+    tanggal_surat: today,
+    jabatan_penandatangan: 'KUPA. Bahasa',
+    nama_penandatangan: 'Sektalonir Oscarini Wati Bhakti, M.Pd',
+    nip_penandatangan: '19780212 200312 2 002'
+  };
+}
+
+async function fetchPeriodeListRekap(jenisTes) {
+  const { data, error } = await window.supabaseClient
+    .from('periode_jadwal')
+    .select('*')
+    .eq('jenis_tes', jenisTes)
+    .order('id', { ascending: false });
+
+  if (error) throw error;
+  return data || [];
+}
+
+async function getOrCreatePeriodeAktif(jenisTes) {
+  const j = normalisasiTeks(jenisTes).toUpperCase();
+  if (!isJenisTesRekapSupported(j)) return null;
+
+  const list = await fetchPeriodeListRekap(j);
+  const aktif = list.find(p => p.status === 'AKTIF');
+  if (aktif) return aktif;
+
+  const payload = defaultMetaPeriodeJadwal(j, list.length + 1);
+  const { data, error } = await window.supabaseClient
+    .from('periode_jadwal')
+    .insert([payload])
+    .select()
+    .single();
+
+  if (error) {
+    // Antisipasi race condition dari unique index periode aktif
+    if (String(error.code || '') === '23505') {
+      const retry = await fetchPeriodeListRekap(j);
+      return retry.find(p => p.status === 'AKTIF') || null;
+    }
+    throw error;
+  }
+  return data;
+}
+
+async function sinkronkanRekapSaatKunciSesi({
+  jadwalId,
+  jenisTes,
+  tanggal,
+  sesi,
+  ruangLab,
+  namaKelas,
+  jumlahMhs,
+  mahasiswaTerpilih
+}) {
+  if (!isJenisTesRekapSupported(jenisTes)) {
+    return { skipped: true };
+  }
+
+  try {
+    const periodeAktif = await getOrCreatePeriodeAktif(jenisTes);
+    if (!periodeAktif) return { skipped: true };
+
+    const prodiGabung = [...new Set(
+      (mahasiswaTerpilih || []).map(m => normalisasiTeks(m.program_studi)).filter(Boolean)
+    )].join(' / ');
+
+    const payload = {
+      periode_id: periodeAktif.id,
+      jadwal_id: jadwalId,
+      jenis_tes: normalisasiTeks(jenisTes).toUpperCase(),
+      tanggal: normalisasiTanggalIso(tanggal),
+      sesi: normalisasiTeks(sesi),
+      waktu: ekstrakWaktuDariSesi(sesi),
+      ruang_lab: normalisasiTeks(ruangLab),
+      nama_kelas: normalisasiTeks(namaKelas).toUpperCase(),
+      program_studi: prodiGabung,
+      label_kelas_pdf: formatLabelKelasUntukRekapPdf(namaKelas, prodiGabung),
+      jumlah_mhs: Number(jumlahMhs) || 0,
+      is_manual: false,
+      updated_at: new Date().toISOString()
+    };
+
+    const { error } = await window.supabaseClient
+      .from('rekap_jadwal_item')
+      .insert([payload]);
+
+    if (error && String(error.code || '') !== '23505') throw error;
+    return { ok: true, periodeId: periodeAktif.id };
+  } catch (err) {
+    if (isTabelRekapBelumAdaError(err)) return { tableMissing: true };
+    return { errorMsg: err.message };
+  }
+}
+
+async function sinkronkanRekapSaatEditHistori(lama, baru) {
+  try {
+    const { data: existingRows, error: errFind } = await window.supabaseClient
+      .from('rekap_jadwal_item')
+      .select('*')
+      .eq('jadwal_id', lama.id)
+      .limit(1);
+
+    if (errFind) {
+      if (isTabelRekapBelumAdaError(errFind)) return { tableMissing: true };
+      throw errFind;
+    }
+
+    const existing = existingRows && existingRows[0] ? existingRows[0] : null;
+    const jenisBaruValid = isJenisTesRekapSupported(baru.jenis_tes);
+
+    if (existing) {
+      const { data: periodeRow } = await window.supabaseClient
+        .from('periode_jadwal')
+        .select('id, status')
+        .eq('id', existing.periode_id)
+        .single();
+
+      if (periodeRow && periodeRow.status === 'SELESAI') {
+        return { archived: true };
+      }
+
+      if (!jenisBaruValid) {
+        const { error: errDel } = await window.supabaseClient
+          .from('rekap_jadwal_item')
+          .delete()
+          .eq('id', existing.id);
+        if (errDel) throw errDel;
+        return { deletedBecauseUnsupported: true };
+      }
+
+      const kelasBerubah = normalisasiTeks(lama.nama_kelas).toUpperCase() !== normalisasiTeks(baru.nama_kelas).toUpperCase();
+      const sesiBerubah = normalisasiTeks(lama.sesi) !== normalisasiTeks(baru.sesi);
+      const jenisBerubah = normalisasiTeks(lama.jenis_tes).toUpperCase() !== normalisasiTeks(baru.jenis_tes).toUpperCase();
+
+      let targetPeriodeId = existing.periode_id;
+      if (jenisBerubah) {
+        const pBaru = await getOrCreatePeriodeAktif(baru.jenis_tes);
+        if (pBaru) targetPeriodeId = pBaru.id;
+      }
+
+      const updatePayload = {
+        periode_id: targetPeriodeId,
+        jenis_tes: normalisasiTeks(baru.jenis_tes).toUpperCase(),
+        tanggal: normalisasiTanggalIso(baru.tanggal),
+        sesi: normalisasiTeks(baru.sesi),
+        waktu: sesiBerubah ? ekstrakWaktuDariSesi(baru.sesi) : existing.waktu,
+        ruang_lab: normalisasiTeks(baru.ruang_lab),
+        nama_kelas: normalisasiTeks(baru.nama_kelas).toUpperCase(),
+        label_kelas_pdf: kelasBerubah
+          ? formatLabelKelasUntukRekapPdf(baru.nama_kelas, existing.program_studi)
+          : existing.label_kelas_pdf,
+        updated_at: new Date().toISOString()
+      };
+
+      const { error: errUpd } = await window.supabaseClient
+        .from('rekap_jadwal_item')
+        .update(updatePayload)
+        .eq('id', existing.id);
+
+      if (errUpd) throw errUpd;
+      return { ok: true, updated: true };
+    }
+
+    // Jika sebelumnya tidak masuk rekap (mis. diubah dari REMEDIAL -> TOEFL/SSPECT)
+    if (!isJenisTesRekapSupported(lama.jenis_tes) && jenisBaruValid) {
+      const { data: pesertaRows } = await window.supabaseClient
+        .from('peserta_ujian')
+        .select('program_studi')
+        .eq('jadwal_id', lama.id);
+
+      const prodiGabung = [...new Set(
+        (pesertaRows || []).map(p => normalisasiTeks(p.program_studi)).filter(Boolean)
+      )].join(' / ');
+
+      const pBaru = await getOrCreatePeriodeAktif(baru.jenis_tes);
+      if (pBaru) {
+        const { error: errIns } = await window.supabaseClient
+          .from('rekap_jadwal_item')
+          .insert([{
+            periode_id: pBaru.id,
+            jadwal_id: lama.id,
+            jenis_tes: normalisasiTeks(baru.jenis_tes).toUpperCase(),
+            tanggal: normalisasiTanggalIso(baru.tanggal),
+            sesi: normalisasiTeks(baru.sesi),
+            waktu: ekstrakWaktuDariSesi(baru.sesi),
+            ruang_lab: normalisasiTeks(baru.ruang_lab),
+            nama_kelas: normalisasiTeks(baru.nama_kelas).toUpperCase(),
+            program_studi: prodiGabung,
+            label_kelas_pdf: formatLabelKelasUntukRekapPdf(baru.nama_kelas, prodiGabung),
+            jumlah_mhs: Number(lama.jumlah_mhs) || 0,
+            is_manual: false,
+            updated_at: new Date().toISOString()
+          }]);
+        if (errIns && String(errIns.code || '') !== '23505') throw errIns;
+      }
+      return { ok: true, inserted: true };
+    }
+
+    return { skipped: true };
+  } catch (err) {
+    if (isTabelRekapBelumAdaError(err)) return { tableMissing: true };
+    return { errorMsg: err.message };
+  }
+}
+
+async function hapusItemRekapSaatHapusHistori(jadwalId) {
+  try {
+    const { data: existingRows, error: errFind } = await window.supabaseClient
+      .from('rekap_jadwal_item')
+      .select('id, periode_id')
+      .eq('jadwal_id', jadwalId)
+      .limit(1);
+
+    if (errFind || !existingRows || existingRows.length === 0) return;
+
+    const item = existingRows[0];
+    const { data: periodeRow } = await window.supabaseClient
+      .from('periode_jadwal')
+      .select('status')
+      .eq('id', item.periode_id)
+      .single();
+
+    if (periodeRow && periodeRow.status === 'AKTIF') {
+      await window.supabaseClient
+        .from('rekap_jadwal_item')
+        .delete()
+        .eq('id', item.id);
+    }
+  } catch (_) {}
+}
+
+async function cekJadwalLogBelumMasukRekap(jenisTes) {
+  const jTarget = normalisasiTeks(jenisTes).toUpperCase();
+  const [semuaJadwal, semuaItem] = await Promise.all([
+    fetchSemuaBarisSupabase('jadwal_log', '*', 'id', true),
+    fetchSemuaBarisSupabase('rekap_jadwal_item', 'jadwal_id', 'id', true)
+  ]);
+
+  const syncedIds = new Set(
+    (semuaItem || [])
+      .filter(i => i.jadwal_id !== null && i.jadwal_id !== undefined)
+      .map(i => Number(i.jadwal_id))
+  );
+
+  return (semuaJadwal || []).filter(j => {
+    const jt = normalisasiTeks(j.jenis_tes).toUpperCase();
+    return jt === jTarget && !syncedIds.has(Number(j.id));
+  });
+}
+
+async function tarikJadwalLogKePeriodeAktif() {
+  const missing = stateRekapJadwal.missingJadwalLogs || [];
+  if (missing.length === 0) return;
+
+  const periodeAktif = stateRekapJadwal.periodeList.find(p => p.status === 'AKTIF');
+  if (!periodeAktif) {
+    alert('Tidak ada periode AKTIF untuk menerima jadwal lama.');
+    return;
+  }
+
+  if (!confirm(`Tarik ${missing.length} jadwal terkunci dari Histori ke "${periodeAktif.nama_periode}"?`)) {
+    return;
+  }
+
+  try {
+    const jadwalIds = missing.map(j => j.id);
+    const prodiMapByJadwal = new Map();
+
+    for (const chunk of potongArrayChunk(jadwalIds)) {
+      const { data: pesertaRows } = await window.supabaseClient
+        .from('peserta_ujian')
+        .select('jadwal_id, program_studi')
+        .in('jadwal_id', chunk);
+
+      (pesertaRows || []).forEach(p => {
+        const jId = Number(p.jadwal_id);
+        const prodi = normalisasiTeks(p.program_studi);
+        if (!prodi) return;
+        if (!prodiMapByJadwal.has(jId)) prodiMapByJadwal.set(jId, new Set());
+        prodiMapByJadwal.get(jId).add(prodi);
+      });
+    }
+
+    const payloads = missing.map(j => {
+      const prodiSet = prodiMapByJadwal.get(Number(j.id));
+      const prodiGabung = prodiSet ? [...prodiSet].join(' / ') : '';
+      return {
+        periode_id: periodeAktif.id,
+        jadwal_id: j.id,
+        jenis_tes: normalisasiTeks(j.jenis_tes).toUpperCase(),
+        tanggal: normalisasiTanggalIso(j.tanggal),
+        sesi: normalisasiTeks(j.sesi),
+        waktu: ekstrakWaktuDariSesi(j.sesi),
+        ruang_lab: normalisasiTeks(j.ruang_lab),
+        nama_kelas: normalisasiTeks(j.nama_kelas).toUpperCase(),
+        program_studi: prodiGabung,
+        label_kelas_pdf: formatLabelKelasUntukRekapPdf(j.nama_kelas, prodiGabung),
+        jumlah_mhs: Number(j.jumlah_mhs) || 0,
+        is_manual: false,
+        updated_at: new Date().toISOString()
+      };
+    });
+
+    const { error } = await window.supabaseClient
+      .from('rekap_jadwal_item')
+      .insert(payloads);
+
+    if (error) throw error;
+
+    alert(`Berhasil menarik ${payloads.length} jadwal ke "${periodeAktif.nama_periode}".`);
+    await muatDataRekapJadwal(false);
+  } catch (err) {
+    alert('Gagal menarik jadwal lama: ' + err.message);
+  }
+}
+
+/* ============================================================================
+ * INJEKSI TOMBOL & PEMBENTUKAN MODAL REKAP JADWAL
+ * ============================================================================ */
+
+function ensureTombolRekapDiHistori() {
+  if (document.getElementById('btnBukaRekapJadwal')) return;
+
+  const headings = Array.from(document.querySelectorAll('h3'));
+  const targetH3 = headings.find(h =>
+    normalisasiTeks(h.textContent).toUpperCase().includes('HISTORI JADWAL SESI UJIAN TERKUNCI')
+  );
+  if (!targetH3 || !targetH3.parentElement) return;
+
+  const headerDiv = targetH3.parentElement;
+  if (!headerDiv.dataset.rekapWrapped) {
+    const titleWrap = document.createElement('div');
+    while (headerDiv.firstChild) {
+      titleWrap.appendChild(headerDiv.firstChild);
+    }
+    headerDiv.appendChild(titleWrap);
+    headerDiv.classList.add('flex', 'flex-col', 'sm:flex-row', 'sm:items-center', 'justify-between', 'gap-3');
+    headerDiv.dataset.rekapWrapped = 'true';
+  }
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.id = 'btnBukaRekapJadwal';
+  btn.setAttribute('onclick', 'bukaModalRekapJadwal()');
+  btn.className = 'px-4 py-2.5 bg-polnes-main hover:bg-emerald-600 text-white rounded-xl text-xs font-extrabold transition-all shadow-sm flex items-center justify-center gap-2 shrink-0';
+  btn.innerHTML = '<i class="ri-calendar-todo-line text-base"></i><span>Rekap Jadwal &amp; PDF</span>';
+  headerDiv.appendChild(btn);
+}
+
+function ensureModalRekapJadwal() {
+  let modal = document.getElementById('modalRekapJadwal');
+  let modalItem = document.getElementById('modalFormItemRekap');
+  let modalTutup = document.getElementById('modalTutupPeriodeRekap');
+
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'modalRekapJadwal';
+    modal.className = 'hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-3 sm:p-5';
+    modal.style.zIndex = '950';
+    modal.innerHTML = `
+      <div class="bg-white rounded-2xl w-full max-w-6xl h-[92vh] flex flex-col shadow-2xl overflow-hidden border border-slate-200">
+        <!-- Header Modal -->
+        <div class="px-5 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-polnes-main text-white flex items-center justify-center text-xl shrink-0">
+              <i class="ri-calendar-todo-line"></i>
+            </div>
+            <div class="min-w-0">
+              <h3 class="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">Rekap Jadwal Tes &amp; Cetak PDF (TOEFL &amp; SSPECT)</h3>
+              <p class="text-[11px] text-slate-500 mt-0.5 truncate">Tersimpan aman per periode (tidak terhapus saat nilai dicocokkan di modul hasil tes)</p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center bg-slate-200/80 p-1 rounded-xl gap-1">
+              <button type="button" id="tabRekapTOEFL" onclick="gantiTabRekapJenisTes('TOEFL')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all">TOEFL</button>
+              <button type="button" id="tabRekapSSPECT" onclick="gantiTabRekapJenisTes('SSPECT')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all">SSPECT</button>
+            </div>
+            <button type="button" onclick="tutupModalRekapJadwal()" class="w-9 h-9 rounded-xl bg-slate-200 hover:bg-rose-500 hover:text-white text-slate-600 flex items-center justify-center transition-all" aria-label="Tutup">
+              <i class="ri-close-line text-lg"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Toolbar Periode & Aksi -->
+        <div class="px-5 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <label for="selectPeriodeRekap" class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Periode:</label>
+            <select id="selectPeriodeRekap" onchange="gantiPeriodeRekap(this.value)" class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-800 bg-slate-50 max-w-xs outline-none focus:border-polnes-main"></select>
+            <span id="badgeStatusPeriodeRekap" class="px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase">-</span>
+          </div>
+
+          <div id="toolbarAksiPeriodeRekap" class="flex flex-wrap items-center gap-2"></div>
+        </div>
+
+        <!-- Banner Jadwal Lama / Peringatan -->
+        <div id="bannerInfoRekapJadwal" class="hidden px-5 py-2.5 border-b border-amber-200 bg-amber-50 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 shrink-0"></div>
+
+        <!-- Panel Pengaturan Surat (Collapsible) -->
+        <div id="panelPengaturanSuratRekap" class="hidden px-5 py-4 border-b border-slate-200 bg-slate-50/90 max-h-72 overflow-y-auto shrink-0">
+          <form id="formPengaturanSuratRekap" onsubmit="simpanPengaturanPeriodeRekap(event)" class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Pengaturan Kop, Teks Pemberitahuan &amp; Penandatangan</h4>
+              <button type="button" onclick="togglePanelPengaturanRekap()" class="text-xs font-bold text-slate-500 hover:text-slate-700">Tutup</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Nama Periode</label>
+                <input id="rekSetNamaPeriode" type="text" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Judul Pemberitahuan</label>
+                <input id="rekSetJudulPemberitahuan" type="text" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Judul Tabel Jadwal</label>
+                <input id="rekSetJudulTabel" type="text" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white">
+              </div>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Teks Pengantar (Pisahkan paragraf dengan 1 baris kosong)</label>
+              <textarea id="rekSetTeksPengantar" rows="3" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white leading-relaxed"></textarea>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Catatan Bawah (1 baris per poin)</label>
+              <textarea id="rekSetCatatanBawah" rows="3" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white leading-relaxed"></textarea>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Kota Surat</label>
+                <input id="rekSetKota" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tanggal Surat</label>
+                <input id="rekSetTanggalSurat" type="date" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Jabatan TTD</label>
+                <input id="rekSetJabatan" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Nama Penandatangan</label>
+                <input id="rekSetNamaTTD" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">NIP Penandatangan</label>
+                <input id="rekSetNipTTD" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+              </div>
+            </div>
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="submit" id="btnSimpanPengaturanRekap" class="px-4 py-1.5 rounded-lg bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center gap-1">
+                <i class="ri-save-line"></i> Simpan Pengaturan Surat
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Bar Toggle Tampilan Matriks vs PDF -->
+        <div class="px-5 py-2.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-3 shrink-0">
+          <div class="flex items-center gap-1.5">
+            <button type="button" id="btnViewTabelRekap" onclick="gantiViewModeRekap('tabel')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1">
+              <i class="ri-table-line"></i> Tabel Matriks
+            </button>
+            <button type="button" id="btnViewPdfRekap" onclick="gantiViewModeRekap('pdf')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1">
+              <i class="ri-file-pdf-line"></i> Pratinjau PDF
+            </button>
+          </div>
+          <span id="ringkasanStatRekap" class="text-[11px] font-bold text-slate-600">0 Hari • 0 Kelas • 0 Mahasiswa</span>
+        </div>
+
+        <!-- Konten Utama -->
+        <div id="kontenRekapJadwal" class="flex-1 overflow-auto bg-slate-100 p-4"></div>
+
+        <!-- Footer -->
+        <div class="px-5 py-3 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <p class="text-[11px] text-slate-500">
+            Mengunduh PDF <strong>tidak menghapus atau mereset</strong> data periode. Gunakan tombol <strong>Tutup Periode &amp; Mulai Baru</strong> bila jadwal periode ini sudah final.
+          </p>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="cetakPdfRekapJadwal()" class="px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold flex items-center gap-1.5">
+              <i class="ri-printer-line"></i> Cetak
+            </button>
+            <button type="button" onclick="unduhPdfRekapJadwal()" class="px-4 py-2 rounded-xl bg-polnes-dark hover:bg-green-800 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm">
+              <i class="ri-download-line"></i> Unduh PDF
+            </button>
+            <button type="button" onclick="tutupModalRekapJadwal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
+              Tutup
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+    modal.addEventListener('click', (ev) => {
+      if (ev.target === modal && !stateRekapJadwal.sedangMenyimpan) tutupModalRekapJadwal();
+    });
+    document.body.appendChild(modal);
+  }
+
+  if (!modalItem) {
+    modalItem = document.createElement('div');
+    modalItem.id = 'modalFormItemRekap';
+    modalItem.className = 'hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4';
+    modalItem.style.zIndex = '1020';
+    modalItem.innerHTML = `
+      <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <h4 id="judulModalFormItemRekap" class="text-sm font-extrabold text-slate-900">Tambah Jadwal Manual (Mis. S2)</h4>
+          <button type="button" onclick="tutupModalFormItemRekap()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center">
+            <i class="ri-close-line"></i>
+          </button>
+        </div>
+        <form id="formItemRekap" onsubmit="simpanFormItemRekap(event)" class="p-5 space-y-3.5">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Tanggal *</label>
+              <input type="date" id="itemRekapTanggal" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Waktu Tampil *</label>
+              <input type="text" id="itemRekapWaktu" required placeholder="08.00 - 10.00 atau 10.30 - 12.30" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold">
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Ruang Lab *</label>
+              <select id="itemRekapLab" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
+                <option value="Lab A">Lab A</option>
+                <option value="Lab B">Lab B</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Jumlah Mhs</label>
+              <input type="number" id="itemRekapJumlah" min="0" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold">
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Label Kelas di PDF Rekap *</label>
+            <input type="text" id="itemRekapLabelPdf" required placeholder="Contoh: S2 PEMASARAN, INOVASI, DAN TEKNOLOGI" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold uppercase">
+            <p class="text-[10px] text-slate-400 mt-1">Mengubah label ini hanya memengaruhi PDF Rekap Jadwal (tidak mengubah tabel jadwal_log).</p>
+          </div>
+          <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="tutupModalFormItemRekap()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">Batal</button>
+            <button type="submit" id="btnSimpanItemRekap" class="px-5 py-2 rounded-xl bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold">Simpan</button>
+          </div>
+        </form>
+      </div>
+    `;
+    modalItem.addEventListener('click', (ev) => {
+      if (ev.target === modalItem && !stateRekapJadwal.sedangMenyimpan) tutupModalFormItemRekap();
+    });
+    document.body.appendChild(modalItem);
+  }
+
+  if (!modalTutup) {
+    modalTutup = document.createElement('div');
+    modalTutup.id = 'modalTutupPeriodeRekap';
+    modalTutup.className = 'hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4';
+    modalTutup.style.zIndex = '1030';
+    modalTutup.innerHTML = `
+      <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="p-6 space-y-4">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center text-xl shrink-0">
+              <i class="ri-archive-line"></i>
+            </div>
+            <div>
+              <h4 class="text-sm sm:text-base font-extrabold text-slate-900">Tutup Periode &amp; Mulai Periode Baru</h4>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+                Periode ini akan diarsipkan dengan status <strong>SELESAI</strong> (tetap bisa dilihat &amp; diunduh kapan saja). Tidak ada data yang dihapus.
+              </p>
+            </div>
+          </div>
+
+          <div id="ringkasanTutupPeriodeRekap" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5 text-slate-700"></div>
+
+          <div id="peringatanAntreanTutupPeriode" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold"></div>
+
+          <div>
+            <label for="inputNamaPeriodeBaruRekap" class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Nama Periode Baru *</label>
+            <input type="text" id="inputNamaPeriodeBaruRekap" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
+          </div>
+
+          <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
+            <input type="checkbox" id="cbKonfirmasiTutupPeriode" onchange="toggleBtnKonfirmasiTutupPeriode()" class="mt-0.5 rounded text-polnes-main">
+            <span>Saya yakin ingin mengarsipkan periode ini dan memulai periode baru yang kosong.</span>
+          </label>
+
+          <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="tutupModalTutupPeriodeRekap()" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold">Batal</button>
+            <button type="button" id="btnKonfirmasiTutupPeriode" onclick="eksekusiTutupPeriodeRekap()" disabled class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-extrabold">
+              Arsipkan &amp; Mulai Baru
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+    modalTutup.addEventListener('click', (ev) => {
+      if (ev.target === modalTutup && !stateRekapJadwal.sedangMenyimpan) tutupModalTutupPeriodeRekap();
+    });
+    document.body.appendChild(modalTutup);
+  }
+
+  if (!window.__listenerEscRekapTerpasang) {
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape' || stateRekapJadwal.sedangMenyimpan) return;
+      const mTutup = document.getElementById('modalTutupPeriodeRekap');
+      const mItem = document.getElementById('modalFormItemRekap');
+      const mRekap = document.getElementById('modalRekapJadwal');
+      if (mTutup && !mTutup.classList.contains('hidden')) tutupModalTutupPeriodeRekap();
+      else if (mItem && !mItem.classList.contains('hidden')) tutupModalFormItemRekap();
+      else if (mRekap && !mRekap.classList.contains('hidden')) tutupModalRekapJadwal();
+    });
+    window.__listenerEscRekapTerpasang = true;
+  }
+
+  return { modal, modalItem, modalTutup };
+}
+
+async function bukaModalRekapJadwal(jenisTesDefault = '') {
+  const { modal } = ensureModalRekapJadwal();
+  if (jenisTesDefault && isJenisTesRekapSupported(jenisTesDefault)) {
+    stateRekapJadwal.jenisTes = normalisasiTeks(jenisTesDefault).toUpperCase();
+  }
+  stateRekapJadwal.showSettings = false;
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  document.body.classList.add('overflow-hidden');
+
+  await muatDataRekapJadwal(true);
+}
+
+function tutupModalRekapJadwal() {
+  const modal = document.getElementById('modalRekapJadwal');
+  const mItem = document.getElementById('modalFormItemRekap');
+  const mTutup = document.getElementById('modalTutupPeriodeRekap');
+  if (mTutup) { mTutup.classList.add('hidden'); mTutup.classList.remove('flex'); }
+  if (mItem) { mItem.classList.add('hidden'); mItem.classList.remove('flex'); }
+  if (modal) { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+  document.body.classList.remove('overflow-hidden');
+  if (stateRekapJadwal.pdfObjectUrl) {
+    URL.revokeObjectURL(stateRekapJadwal.pdfObjectUrl);
+    stateRekapJadwal.pdfObjectUrl = null;
+  }
+  stateRekapJadwal.pdfDoc = null;
+}
+
+async function gantiTabRekapJenisTes(jenisTes) {
+  if (!isJenisTesRekapSupported(jenisTes) || stateRekapJadwal.jenisTes === jenisTes) return;
+  stateRekapJadwal.jenisTes = jenisTes;
+  stateRekapJadwal.showSettings = false;
+  await muatDataRekapJadwal(true);
+}
+
+async function gantiPeriodeRekap(periodeId) {
+  stateRekapJadwal.periodeDipilihId = Number(periodeId);
+  stateRekapJadwal.showSettings = false;
+  await muatItemPeriodeDipilih();
+  renderModalRekapJadwal();
+}
+
+function gantiViewModeRekap(mode) {
+  stateRekapJadwal.viewMode = mode === 'pdf' ? 'pdf' : 'tabel';
+  renderModalRekapJadwal();
+}
+
+function togglePanelPengaturanRekap() {
+  stateRekapJadwal.showSettings = !stateRekapJadwal.showSettings;
+  const panel = document.getElementById('panelPengaturanSuratRekap');
+  if (!panel) return;
+  if (stateRekapJadwal.showSettings) {
+    const p = getPeriodeDipilihRekap();
+    if (p) isiFormPengaturanRekap(p);
+    panel.classList.remove('hidden');
+  } else {
+    panel.classList.add('hidden');
+  }
+}
+
+function getPeriodeDipilihRekap() {
+  return stateRekapJadwal.periodeList.find(p => Number(p.id) === Number(stateRekapJadwal.periodeDipilihId)) || null;
+}
+
+function isiFormPengaturanRekap(p) {
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+  setVal('rekSetNamaPeriode', p.nama_periode);
+  setVal('rekSetJudulPemberitahuan', p.judul_pemberitahuan);
+  setVal('rekSetJudulTabel', p.judul_tabel);
+  setVal('rekSetTeksPengantar', p.teks_pengantar);
+  setVal('rekSetCatatanBawah', p.catatan_bawah);
+  setVal('rekSetKota', p.kota_surat || 'Samarinda');
+  setVal('rekSetTanggalSurat', p.tanggal_surat ? normalisasiTanggalIso(p.tanggal_surat) : new Date().toISOString().split('T')[0]);
+  setVal('rekSetJabatan', p.jabatan_penandatangan || 'KUPA. Bahasa');
+  setVal('rekSetNamaTTD', p.nama_penandatangan || '');
+  setVal('rekSetNipTTD', p.nip_penandatangan || '');
+}
+
+async function muatItemPeriodeDipilih() {
+  if (!stateRekapJadwal.periodeDipilihId) {
+    stateRekapJadwal.itemList = [];
+    return;
+  }
+  const { data, error } = await window.supabaseClient
+    .from('rekap_jadwal_item')
+    .select('*')
+    .eq('periode_id', stateRekapJadwal.periodeDipilihId)
+    .order('tanggal', { ascending: true })
+    .order('id', { ascending: true });
+
+  if (error) throw error;
+  stateRekapJadwal.itemList = (data || []).sort((a, b) => {
+    const cmpTgl = normalisasiTanggalIso(a.tanggal).localeCompare(normalisasiTanggalIso(b.tanggal));
+    if (cmpTgl !== 0) return cmpTgl;
+    const cmpWkt = parseMenitMulaiWaktu(a.waktu) - parseMenitMulaiWaktu(b.waktu);
+    if (cmpWkt !== 0) return cmpWkt;
+    return normalisasiKodeLabRekap(a.ruang_lab).localeCompare(normalisasiKodeLabRekap(b.ruang_lab));
+  });
+}
+
+async function muatDataRekapJadwal(resetKeAktif = false) {
+  const konten = document.getElementById('kontenRekapJadwal');
+  stateRekapJadwal.sedangLoading = true;
+  if (konten) {
+    konten.innerHTML = `<div class="h-full flex items-center justify-center text-slate-500 text-xs font-bold">Memuat data Rekap Jadwal ${escapeHtml(stateRekapJadwal.jenisTes)}...</div>`;
+  }
+
+  try {
+    const jenis = stateRekapJadwal.jenisTes;
+    // Pastikan periode aktif tersedia
+    await getOrCreatePeriodeAktif(jenis);
+
+    const [periodeList, missingLogs] = await Promise.all([
+      fetchPeriodeListRekap(jenis),
+      cekJadwalLogBelumMasukRekap(jenis)
+    ]);
+
+    stateRekapJadwal.periodeList = periodeList;
+    stateRekapJadwal.missingJadwalLogs = missingLogs;
+
+    if (resetKeAktif || !periodeList.some(p => Number(p.id) === Number(stateRekapJadwal.periodeDipilihId))) {
+      const aktif = periodeList.find(p => p.status === 'AKTIF') || periodeList[0] || null;
+      stateRekapJadwal.periodeDipilihId = aktif ? aktif.id : null;
+    }
+
+    await muatItemPeriodeDipilih();
+    renderModalRekapJadwal();
+  } catch (err) {
+    if (konten) {
+      if (isTabelRekapBelumAdaError(err)) {
+        konten.innerHTML = `
+          <div class="max-w-xl mx-auto my-8 p-6 bg-white rounded-2xl border border-rose-200 text-center space-y-2">
+            <i class="ri-database-2-line text-3xl text-rose-500"></i>
+            <h4 class="text-sm font-extrabold text-slate-800">Tabel Rekap Jadwal Belum Dibuat di Supabase</h4>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              Jalankan file <strong>sql_rekap_jadwal.sql</strong> di <strong>Supabase SQL Editor</strong> terlebih dahulu untuk membuat tabel <code>periode_jadwal</code> dan <code>rekap_jadwal_item</code>.
+            </p>
+          </div>
+        `;
+      } else {
+        konten.innerHTML = `<div class="p-6 text-center text-rose-600 text-xs font-bold">Gagal memuat Rekap Jadwal: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+  } finally {
+    stateRekapJadwal.sedangLoading = false;
+  }
+}
+
+function kelompokkanItemPerTanggal(items) {
+  const mapTgl = new Map();
+  (items || []).forEach(item => {
+    const tgl = normalisasiTanggalIso(item.tanggal);
+    if (!mapTgl.has(tgl)) mapTgl.set(tgl, new Map());
+    const mapWaktu = mapTgl.get(tgl);
+    const wkt = normalisasiTeks(item.waktu) || ekstrakWaktuDariSesi(item.sesi);
+    if (!mapWaktu.has(wkt)) mapWaktu.set(wkt, { waktu: wkt, labA: [], labB: [] });
+    const slot = mapWaktu.get(wkt);
+    if (normalisasiKodeLabRekap(item.ruang_lab) === 'LAB B') slot.labB.push(item);
+    else slot.labA.push(item);
+  });
+
+  const sortedTgl = [...mapTgl.keys()].sort((a, b) => a.localeCompare(b));
+  return sortedTgl.map(tgl => {
+    const slots = [...mapTgl.get(tgl).values()].sort(
+      (a, b) => parseMenitMulaiWaktu(a.waktu) - parseMenitMulaiWaktu(b.waktu)
+    );
+    return {
+      tanggal: tgl,
+      infoTanggal: formatTanggalIndoUpper(tgl),
+      slots
+    };
+  });
+}
+
+function renderModalRekapJadwal() {
+  const tabToefl = document.getElementById('tabRekapTOEFL');
+  const tabSspect = document.getElementById('tabRekapSSPECT');
+  const aktifCls = 'px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all bg-white text-polnes-dark shadow-sm';
+  const idleCls = 'px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all text-slate-600 hover:text-slate-900';
+  if (tabToefl) tabToefl.className = stateRekapJadwal.jenisTes === 'TOEFL' ? aktifCls : idleCls;
+  if (tabSspect) tabSspect.className = stateRekapJadwal.jenisTes === 'SSPECT' ? aktifCls : idleCls;
+
+  const selectPeriode = document.getElementById('selectPeriodeRekap');
+  if (selectPeriode) {
+    selectPeriode.innerHTML = stateRekapJadwal.periodeList.map(p => {
+      const label = `${p.status === 'AKTIF' ? 'AKTIF' : 'SELESAI'} — ${p.nama_periode}`;
+      return `<option value="${Number(p.id)}">${escapeHtml(label)}</option>`;
+    }).join('');
+    if (stateRekapJadwal.periodeDipilihId) selectPeriode.value = String(stateRekapJadwal.periodeDipilihId);
+  }
+
+  const periode = getPeriodeDipilihRekap();
+  const isAktif = Boolean(periode && periode.status === 'AKTIF');
+
+  const badge = document.getElementById('badgeStatusPeriodeRekap');
+  if (badge) {
+    badge.textContent = isAktif ? 'AKTIF' : 'SELESAI (ARSIP)';
+    badge.className = isAktif
+      ? 'px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase bg-emerald-100 text-emerald-700'
+      : 'px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase bg-slate-200 text-slate-700';
+  }
+
+  const toolbar = document.getElementById('toolbarAksiPeriodeRekap');
+  if (toolbar && periode) {
+    if (isAktif) {
+      toolbar.innerHTML = `
+        <button type="button" onclick="togglePanelPengaturanRekap()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1">
+          <i class="ri-settings-3-line"></i> Pengaturan Surat
+        </button>
+        <button type="button" onclick="bukaModalTambahItemRekap()" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1">
+          <i class="ri-add-line"></i> Tambah Manual
+        </button>
+        <button type="button" onclick="bukaModalTutupPeriodeRekap()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold flex items-center gap-1 shadow-sm">
+          <i class="ri-archive-line"></i> Tutup Periode &amp; Mulai Baru
+        </button>
+      `;
+    } else {
+      toolbar.innerHTML = `
+        <button type="button" onclick="togglePanelPengaturanRekap()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1">
+          <i class="ri-settings-3-line"></i> Pengaturan Surat
+        </button>
+        <button type="button" onclick="bukaKembaliPeriodeArsip(${Number(periode.id)})" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1">
+          <i class="ri-lock-unlock-line"></i> Buka Kembali Periode
+        </button>
+      `;
+    }
+  }
+
+  const panelSet = document.getElementById('panelPengaturanSuratRekap');
+  if (panelSet) {
+    if (stateRekapJadwal.showSettings && periode) {
+      isiFormPengaturanRekap(periode);
+      panelSet.classList.remove('hidden');
+    } else {
+      panelSet.classList.add('hidden');
+    }
+  }
+
+  const banner = document.getElementById('bannerInfoRekapJadwal');
+  if (banner) {
+    if (isAktif && stateRekapJadwal.missingJadwalLogs.length > 0) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `
+        <div class="flex items-center gap-2">
+          <i class="ri-information-line text-base"></i>
+          <span>Ditemukan <strong>${stateRekapJadwal.missingJadwalLogs.length} jadwal terkunci</strong> di Histori (${escapeHtml(stateRekapJadwal.jenisTes)}) yang belum masuk ke rekap periode ini.</span>
+        </div>
+        <button type="button" onclick="tarikJadwalLogKePeriodeAktif()" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold">
+          Tarik Jadwal Lama
+        </button>
+      `;
+    } else {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+    }
+  }
+
+  const btnTbl = document.getElementById('btnViewTabelRekap');
+  const btnPdf = document.getElementById('btnViewPdfRekap');
+  const vActive = 'px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all flex items-center gap-1 bg-polnes-main text-white shadow-sm';
+  const vIdle = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 bg-white border border-slate-200 text-slate-600 hover:bg-slate-100';
+  if (btnTbl) btnTbl.className = stateRekapJadwal.viewMode === 'tabel' ? vActive : vIdle;
+  if (btnPdf) btnPdf.className = stateRekapJadwal.viewMode === 'pdf' ? vActive : vIdle;
+
+  const groups = kelompokkanItemPerTanggal(stateRekapJadwal.itemList);
+  const totalMhs = stateRekapJadwal.itemList.reduce((s, it) => s + (Number(it.jumlah_mhs) || 0), 0);
+  const statEl = document.getElementById('ringkasanStatRekap');
+  if (statEl) {
+    statEl.textContent = `${groups.length} Hari • ${stateRekapJadwal.itemList.length} Kelas • ${totalMhs} Mahasiswa`;
+  }
+
+  if (stateRekapJadwal.viewMode === 'pdf') {
+    renderPratinjauPdfRekap(periode, stateRekapJadwal.itemList);
+  } else {
+    renderTabelMatriksRekap(groups, isAktif);
+  }
+}
+
+function renderCellLabMatriksHtml(itemList, isAktif) {
+  if (!itemList || itemList.length === 0) {
+    return `<span class="text-slate-300 text-[11px] italic">-</span>`;
+  }
+  return itemList.map(it => `
+    <div class="group flex items-start justify-between gap-1.5 py-0.5 border-b last:border-b-0 border-slate-100">
+      <div class="min-w-0 text-left">
+        <div class="text-[11px] font-bold text-slate-800 leading-snug">${escapeHtml(it.label_kelas_pdf)}</div>
+        <div class="flex items-center gap-1.5 mt-0.5 flex-wrap">
+          <span class="text-[10px] font-semibold text-slate-500">${Number(it.jumlah_mhs) || 0} mhs</span>
+          ${it.is_manual ? '<span class="px-1.5 py-0.2 rounded bg-sky-100 text-sky-700 text-[9px] font-bold">MANUAL</span>' : ''}
+        </div>
+      </div>
+      ${isAktif ? `
+        <div class="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100">
+          <button type="button" onclick="bukaModalEditItemRekap(${Number(it.id)})" title="Edit tampilan baris ini" class="w-6 h-6 rounded bg-amber-100 hover:bg-amber-500 hover:text-white text-amber-700 flex items-center justify-center text-[11px]">
+            <i class="ri-pencil-line"></i>
+          </button>
+          <button type="button" onclick="hapusItemRekap(${Number(it.id)})" title="Hapus dari Rekap" class="w-6 h-6 rounded bg-rose-100 hover:bg-rose-500 hover:text-white text-rose-700 flex items-center justify-center text-[11px]">
+            <i class="ri-delete-bin-line"></i>
+          </button>
+        </div>
+      ` : ''}
+    </div>
+  `).join('');
+}
+
+function renderTabelMatriksRekap(groups, isAktif) {
+  const konten = document.getElementById('kontenRekapJadwal');
+  if (!konten) return;
+
+  if (!groups || groups.length === 0) {
+    konten.innerHTML = `
+      <div class="max-w-lg mx-auto my-12 p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center space-y-2">
+        <i class="ri-calendar-line text-3xl text-slate-300"></i>
+        <p class="text-sm font-bold text-slate-700">Belum ada jadwal di periode ${escapeHtml(stateRekapJadwal.jenisTes)} ini</p>
+        <p class="text-xs text-slate-500">Kunci sesi ujian di halaman utama atau klik <strong>Tambah Manual</strong> (mis. untuk kelas S2).</p>
+      </div>
+    `;
+    return;
+  }
+
+  let bodyHtml = '';
+  groups.forEach((grp, gIdx) => {
+    grp.slots.forEach((slot, sIdx) => {
+      bodyHtml += `<tr class="bg-white hover:bg-slate-50/70">`;
+      if (sIdx === 0) {
+        bodyHtml += `
+          <td rowspan="${grp.slots.length}" class="border border-slate-400 px-2 py-2 text-center align-middle font-extrabold text-[11px] text-slate-900 bg-slate-50 whitespace-nowrap">${escapeHtml(grp.infoTanggal.hari)}</td>
+          <td rowspan="${grp.slots.length}" class="border border-slate-400 px-2 py-2 text-center align-middle font-extrabold text-[11px] text-slate-900 bg-slate-50 whitespace-nowrap">${escapeHtml(grp.infoTanggal.tanggalPendek)}</td>
+        `;
+      }
+      bodyHtml += `
+        <td class="border border-slate-400 px-2 py-2 text-center align-middle font-bold text-[11px] text-slate-800 whitespace-nowrap">${escapeHtml(slot.waktu)}</td>
+        <td class="border border-slate-400 p-0 w-2" style="background:#ffff00;"></td>
+        <td class="border border-slate-400 px-2.5 py-2 align-middle">${renderCellLabMatriksHtml(slot.labA, isAktif)}</td>
+        <td class="border border-slate-400 p-0 w-2" style="background:#ffff00;"></td>
+        <td class="border border-slate-400 px-2.5 py-2 align-middle">${renderCellLabMatriksHtml(slot.labB, isAktif)}</td>
+      </tr>`;
+    });
+
+    if (gIdx < groups.length - 1) {
+      bodyHtml += `
+        <tr>
+          <td colspan="3" class="border border-slate-400 h-2.5 p-0" style="background:#92d050;"></td>
+          <td class="border border-slate-400 h-2.5 p-0" style="background:#ffff00;"></td>
+          <td class="border border-slate-400 h-2.5 p-0" style="background:#92d050;"></td>
+          <td class="border border-slate-400 h-2.5 p-0" style="background:#ffff00;"></td>
+          <td class="border border-slate-400 h-2.5 p-0" style="background:#92d050;"></td>
+        </tr>
+      `;
+    }
+  });
+
+  konten.innerHTML = `
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+      <table class="w-full border-collapse">
+        <thead>
+          <tr class="text-slate-900 text-xs font-extrabold uppercase">
+            <th colspan="2" class="border border-slate-400 px-3 py-2.5 text-center" style="background:#92d050;">HARI / TANGGAL</th>
+            <th class="border border-slate-400 px-3 py-2.5 text-center w-28" style="background:#92d050;">WAKTU</th>
+            <th class="border border-slate-400 p-0 w-2" style="background:#ffff00;"></th>
+            <th class="border border-slate-400 px-3 py-2.5 text-center min-w-[230px]" style="background:#92d050;">LAB A</th>
+            <th class="border border-slate-400 p-0 w-2" style="background:#ffff00;"></th>
+            <th class="border border-slate-400 px-3 py-2.5 text-center min-w-[230px]" style="background:#92d050;">LAB B</th>
+          </tr>
+        </thead>
+        <tbody>${bodyHtml}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function simpanPengaturanPeriodeRekap(e) {
+  e.preventDefault();
+  const periode = getPeriodeDipilihRekap();
+  if (!periode) return;
+
+  const btn = document.getElementById('btnSimpanPengaturanRekap');
+  if (btn) btn.disabled = true;
+
+  try {
+    const payload = {
+      nama_periode: normalisasiTeks(document.getElementById('rekSetNamaPeriode').value),
+      judul_pemberitahuan: normalisasiTeks(document.getElementById('rekSetJudulPemberitahuan').value),
+      judul_tabel: normalisasiTeks(document.getElementById('rekSetJudulTabel').value),
+      teks_pengantar: String(document.getElementById('rekSetTeksPengantar').value || '').trim(),
+      catatan_bawah: String(document.getElementById('rekSetCatatanBawah').value || '').trim(),
+      kota_surat: normalisasiTeks(document.getElementById('rekSetKota').value) || 'Samarinda',
+      tanggal_surat: normalisasiTanggalIso(document.getElementById('rekSetTanggalSurat').value),
+      jabatan_penandatangan: normalisasiTeks(document.getElementById('rekSetJabatan').value) || 'KUPA. Bahasa',
+      nama_penandatangan: normalisasiTeks(document.getElementById('rekSetNamaTTD').value),
+      nip_penandatangan: normalisasiTeks(document.getElementById('rekSetNipTTD').value)
+    };
+
+    const { error } = await window.supabaseClient
+      .from('periode_jadwal')
+      .update(payload)
+      .eq('id', periode.id);
+
+    if (error) throw error;
+
+    Object.assign(periode, payload);
+    stateRekapJadwal.showSettings = false;
+    renderModalRekapJadwal();
+    alert('Pengaturan surat berhasil disimpan.');
+  } catch (err) {
+    alert('Gagal menyimpan pengaturan surat: ' + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function bukaModalTambahItemRekap() {
+  stateRekapJadwal.editingItemId = null;
+  document.getElementById('judulModalFormItemRekap').textContent = 'Tambah Jadwal Manual (Mis. S2 / Khusus)';
+  document.getElementById('itemRekapTanggal').value = new Date().toISOString().split('T')[0];
+  document.getElementById('itemRekapWaktu').value = '08.00 - 10.00';
+  document.getElementById('itemRekapLab').value = 'Lab A';
+  document.getElementById('itemRekapJumlah').value = '0';
+  document.getElementById('itemRekapLabelPdf').value = '';
+
+  const m = document.getElementById('modalFormItemRekap');
+  m.classList.remove('hidden');
+  m.classList.add('flex');
+}
+
+function bukaModalEditItemRekap(itemId) {
+  const it = stateRekapJadwal.itemList.find(x => Number(x.id) === Number(itemId));
+  if (!it) return;
+
+  stateRekapJadwal.editingItemId = it.id;
+  document.getElementById('judulModalFormItemRekap').textContent = 'Edit Baris Rekap Jadwal';
+  document.getElementById('itemRekapTanggal').value = normalisasiTanggalIso(it.tanggal);
+  document.getElementById('itemRekapWaktu').value = normalisasiTeks(it.waktu);
+  document.getElementById('itemRekapLab').value = normalisasiKodeLabRekap(it.ruang_lab) === 'LAB B' ? 'Lab B' : 'Lab A';
+  document.getElementById('itemRekapJumlah').value = String(Number(it.jumlah_mhs) || 0);
+  document.getElementById('itemRekapLabelPdf').value = normalisasiTeks(it.label_kelas_pdf);
+
+  const m = document.getElementById('modalFormItemRekap');
+  m.classList.remove('hidden');
+  m.classList.add('flex');
+}
+
+function tutupModalFormItemRekap() {
+  const m = document.getElementById('modalFormItemRekap');
+  if (m) { m.classList.add('hidden'); m.classList.remove('flex'); }
+  stateRekapJadwal.editingItemId = null;
+}
+
+async function simpanFormItemRekap(e) {
+  e.preventDefault();
+  const periode = getPeriodeDipilihRekap();
+  if (!periode) return;
+
+  const tanggal = normalisasiTanggalIso(document.getElementById('itemRekapTanggal').value);
+  const waktu = normalisasiTeks(document.getElementById('itemRekapWaktu').value);
+  const ruangLab = normalisasiTeks(document.getElementById('itemRekapLab').value);
+  const jumlahMhs = parseInt(document.getElementById('itemRekapJumlah').value || '0', 10) || 0;
+  const labelPdf = normalisasiTeks(document.getElementById('itemRekapLabelPdf').value).toUpperCase();
+
+  if (!tanggal || !waktu || !labelPdf) {
+    alert('Tanggal, Waktu, dan Label Kelas wajib diisi.');
+    return;
+  }
+
+  stateRekapJadwal.sedangMenyimpan = true;
+  const btn = document.getElementById('btnSimpanItemRekap');
+  if (btn) btn.disabled = true;
+
+  try {
+    if (stateRekapJadwal.editingItemId) {
+      const { error } = await window.supabaseClient
+        .from('rekap_jadwal_item')
+        .update({
+          tanggal,
+          waktu,
+          ruang_lab: ruangLab,
+          label_kelas_pdf: labelPdf,
+          jumlah_mhs: jumlahMhs,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', stateRekapJadwal.editingItemId);
+      if (error) throw error;
+    } else {
+      const { error } = await window.supabaseClient
+        .from('rekap_jadwal_item')
+        .insert([{
+          periode_id: periode.id,
+          jadwal_id: null,
+          jenis_tes: stateRekapJadwal.jenisTes,
+          tanggal,
+          sesi: `MANUAL (${waktu})`,
+          waktu,
+          ruang_lab: ruangLab,
+          nama_kelas: labelPdf,
+          program_studi: '',
+          label_kelas_pdf: labelPdf,
+          jumlah_mhs: jumlahMhs,
+          is_manual: true,
+          updated_at: new Date().toISOString()
+        }]);
+      if (error) throw error;
+    }
+
+    tutupModalFormItemRekap();
+    await muatItemPeriodeDipilih();
+    renderModalRekapJadwal();
+  } catch (err) {
+    alert('Gagal menyimpan baris Rekap Jadwal: ' + err.message);
+  } finally {
+    stateRekapJadwal.sedangMenyimpan = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function hapusItemRekap(itemId) {
+  const it = stateRekapJadwal.itemList.find(x => Number(x.id) === Number(itemId));
+  if (!it) return;
+
+  const pesan = it.is_manual
+    ? `Hapus jadwal manual "${it.label_kelas_pdf}" dari Rekap Jadwal?`
+    : `Hapus "${it.label_kelas_pdf}" dari Rekap Jadwal ini?\n\n(Data di tabel Histori jadwal_log tidak ikut dihapus.)`;
+
+  if (!confirm(pesan)) return;
+
+  try {
+    const { error } = await window.supabaseClient
+      .from('rekap_jadwal_item')
+      .delete()
+      .eq('id', itemId);
+    if (error) throw error;
+
+    await muatItemPeriodeDipilih();
+    renderModalRekapJadwal();
+  } catch (err) {
+    alert('Gagal menghapus baris Rekap Jadwal: ' + err.message);
+  }
+}
+
+/* ============================================================================
+ * TUTUP PERIODE (ARSIPKAN) & BUKA KEMBALI PERIODE ARSIP
+ * ============================================================================ */
+
+function bukaModalTutupPeriodeRekap() {
+  const periode = getPeriodeDipilihRekap();
+  if (!periode || periode.status !== 'AKTIF') return;
+
+  const items = stateRekapJadwal.itemList;
+  const totalMhs = items.reduce((s, it) => s + (Number(it.jumlah_mhs) || 0), 0);
+  const tglUrut = [...new Set(items.map(it => normalisasiTanggalIso(it.tanggal)))].sort();
+  const rentangTgl = tglUrut.length > 0
+    ? `${formatTanggalSuratIndo(tglUrut[0])} s.d. ${formatTanggalSuratIndo(tglUrut[tglUrut.length - 1])}`
+    : '-';
+
+  const ringkasanEl = document.getElementById('ringkasanTutupPeriodeRekap');
+  if (ringkasanEl) {
+    ringkasanEl.innerHTML = `
+      <div><strong>Periode yang akan diarsipkan:</strong> ${escapeHtml(periode.nama_periode)}</div>
+      <div><strong>Jumlah kelas:</strong> ${items.length} kelas (${totalMhs} mahasiswa)</div>
+      <div><strong>Rentang tanggal:</strong> ${escapeHtml(rentangTgl)}</div>
+    `;
+  }
+
+  const warnAntreanEl = document.getElementById('peringatanAntreanTutupPeriode');
+  if (warnAntreanEl) {
+    const listAntrean = Array.isArray(uploadedMahasiswaList) ? uploadedMahasiswaList : [];
+    const kelasAntrean = [...new Set(listAntrean.map(m => m.nama_kelas))];
+    if (kelasAntrean.length > 0) {
+      warnAntreanEl.classList.remove('hidden');
+      warnAntreanEl.innerHTML = `<i class="ri-error-warning-line"></i> Perhatian: masih ada <strong>${kelasAntrean.length} kelas (${listAntrean.length} mahasiswa)</strong> di antrean yang belum dijadwalkan.`;
+    } else {
+      warnAntreanEl.classList.add('hidden');
+      warnAntreanEl.innerHTML = '';
+    }
+  }
+
+  const defNext = defaultMetaPeriodeJadwal(stateRekapJadwal.jenisTes, stateRekapJadwal.periodeList.length + 1);
+  document.getElementById('inputNamaPeriodeBaruRekap').value = defNext.nama_periode;
+  document.getElementById('cbKonfirmasiTutupPeriode').checked = false;
+  document.getElementById('btnKonfirmasiTutupPeriode').disabled = true;
+
+  const m = document.getElementById('modalTutupPeriodeRekap');
+  m.classList.remove('hidden');
+  m.classList.add('flex');
+}
+
+function tutupModalTutupPeriodeRekap() {
+  const m = document.getElementById('modalTutupPeriodeRekap');
+  if (m) { m.classList.add('hidden'); m.classList.remove('flex'); }
+}
+
+function toggleBtnKonfirmasiTutupPeriode() {
+  const cb = document.getElementById('cbKonfirmasiTutupPeriode');
+  const btn = document.getElementById('btnKonfirmasiTutupPeriode');
+  if (btn) btn.disabled = !(cb && cb.checked);
+}
+
+async function eksekusiTutupPeriodeRekap() {
+  const periode = getPeriodeDipilihRekap();
+  if (!periode || periode.status !== 'AKTIF') return;
+
+  const namaBaru = normalisasiTeks(document.getElementById('inputNamaPeriodeBaruRekap').value);
+  if (!namaBaru) {
+    alert('Nama periode baru wajib diisi.');
+    return;
+  }
+
+  stateRekapJadwal.sedangMenyimpan = true;
+  const btn = document.getElementById('btnKonfirmasiTutupPeriode');
+  if (btn) btn.disabled = true;
+
+  try {
+    const { error: errClose } = await window.supabaseClient
+      .from('periode_jadwal')
+      .update({ status: 'SELESAI', closed_at: new Date().toISOString() })
+      .eq('id', periode.id);
+
+    if (errClose) throw errClose;
+
+    const payloadBaru = defaultMetaPeriodeJadwal(stateRekapJadwal.jenisTes, stateRekapJadwal.periodeList.length + 1);
+    payloadBaru.nama_periode = namaBaru;
+    payloadBaru.kota_surat = periode.kota_surat || payloadBaru.kota_surat;
+    payloadBaru.jabatan_penandatangan = periode.jabatan_penandatangan || payloadBaru.jabatan_penandatangan;
+    payloadBaru.nama_penandatangan = periode.nama_penandatangan || payloadBaru.nama_penandatangan;
+    payloadBaru.nip_penandatangan = periode.nip_penandatangan || payloadBaru.nip_penandatangan;
+
+    const { error: errNew } = await window.supabaseClient
+      .from('periode_jadwal')
+      .insert([payloadBaru]);
+
+    if (errNew) throw errNew;
+
+    tutupModalTutupPeriodeRekap();
+    alert(`Periode "${periode.nama_periode}" berhasil diarsipkan. Periode baru "${namaBaru}" telah dimulai.`);
+    await muatDataRekapJadwal(true);
+  } catch (err) {
+    alert('Gagal menutup periode: ' + err.message);
+  } finally {
+    stateRekapJadwal.sedangMenyimpan = false;
+    toggleBtnKonfirmasiTutupPeriode();
+  }
+}
+
+async function bukaKembaliPeriodeArsip(periodeId) {
+  const target = stateRekapJadwal.periodeList.find(p => Number(p.id) === Number(periodeId));
+  if (!target || target.status !== 'SELESAI') return;
+
+  const aktifSekarang = stateRekapJadwal.periodeList.find(p => p.status === 'AKTIF');
+  if (aktifSekarang && Number(aktifSekarang.id) !== Number(target.id)) {
+    const { count } = await window.supabaseClient
+      .from('rekap_jadwal_item')
+      .select('id', { count: 'exact', head: true })
+      .eq('periode_id', aktifSekarang.id);
+
+    if (count && count > 0) {
+      alert(`Tidak dapat membuka kembali "${target.nama_periode}" karena periode aktif "${aktifSekarang.nama_periode}" sudah berisi ${count} kelas. Tutup/arsipkan periode aktif terlebih dahulu.`);
+      return;
+    }
+
+    if (!confirm(`Periode aktif "${aktifSekarang.nama_periode}" saat ini kosong.\nHapus slot kosong tersebut dan buka kembali "${target.nama_periode}" sebagai periode AKTIF?`)) {
+      return;
+    }
+
+    const { error: errDelEmpty } = await window.supabaseClient
+      .from('periode_jadwal')
+      .delete()
+      .eq('id', aktifSekarang.id);
+    if (errDelEmpty) {
+      alert('Gagal memindahkan status aktif: ' + errDelEmpty.message);
+      return;
+    }
+  } else {
+    if (!confirm(`Buka kembali "${target.nama_periode}" menjadi periode AKTIF?`)) return;
+  }
+
+  try {
+    const { error } = await window.supabaseClient
+      .from('periode_jadwal')
+      .update({ status: 'AKTIF', closed_at: null })
+      .eq('id', target.id);
+    if (error) throw error;
+
+    alert(`Periode "${target.nama_periode}" kini kembali AKTIF.`);
+    stateRekapJadwal.periodeDipilihId = target.id;
+    await muatDataRekapJadwal(false);
+  } catch (err) {
+    alert('Gagal membuka kembali periode: ' + err.message);
+  }
+}
+
+/* ============================================================================
+ * GENERATOR PDF REKAP JADWAL (GAYA POLNES: HIJAU #92D050 & KUNING #FFFF00)
+ * ============================================================================ */
+
+function buildDocRekapJadwalPdf(periode, items) {
+  if (!window.jspdf || typeof window.jspdf.jsPDF !== 'function') {
+    throw new Error('Library jsPDF tidak terdeteksi.');
+  }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF('p', 'mm', 'a4');
+  if (typeof doc.autoTable !== 'function') {
+    throw new Error('Library jspdf-autotable tidak terdeteksi.');
+  }
+
+  const marginLeft = 12;
+  const marginRight = 12;
+  const pageWidth = 210;
+  const pageHeight = 297;
+  const pageBottom = pageHeight - 13;
+  const contentWidth = pageWidth - marginLeft - marginRight; // 186 mm
+
+  const colWidths = [21, 27, 25, 2.5, 54, 2.5, 54]; // Total 186 mm
+  const GREEN = [146, 208, 80]; // #92D050
+  const YELLOW = [255, 255, 0]; // #FFFF00
+
+  let cursorY = 15;
+
+  // Header Surat (Halaman 1)
+  doc.setTextColor(0, 0, 0);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(14);
+  doc.text(normalisasiTeks(periode.judul_pemberitahuan || `PEMBERITAHUAN TES ${periode.jenis_tes} POLNES`), pageWidth / 2, cursorY, { align: 'center' });
+  cursorY += 8;
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.8);
+  const paragrafList = String(periode.teks_pengantar || '')
+    .split(/\n\s*\n/)
+    .map(p => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  paragrafList.forEach(p => {
+    const lines = doc.splitTextToSize(p, contentWidth);
+    doc.text(p, marginLeft, cursorY, { align: 'justify', maxWidth: contentWidth });
+    cursorY += lines.length * 4.0 + 3.2;
+  });
+
+  cursorY += 1.5;
+  doc.setFont('times', 'bold');
+  doc.setFontSize(12);
+  doc.text(normalisasiTeks(periode.judul_tabel || `JADWAL TEST ${periode.jenis_tes} POLNES`), pageWidth / 2, cursorY, { align: 'center' });
+  cursorY += 5.5;
+
+  const groups = kelompokkanItemPerTanggal(items);
+
+  // Estimasi tinggi per grup hari agar rowSpan TIDAK PERNAH terpotong lintas halaman
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8);
+  const estHeightGroup = (grp) => {
+    let h = 0;
+    grp.slots.forEach(slot => {
+      const txtA = slot.labA.map(x => x.label_kelas_pdf).join('\n') || '-';
+      const txtB = slot.labB.map(x => x.label_kelas_pdf).join('\n') || '-';
+      const linesA = doc.splitTextToSize(txtA, colWidths[4] - 3).length;
+      const linesB = doc.splitTextToSize(txtB, colWidths[6] - 3).length;
+      const maxL = Math.max(1, linesA, linesB);
+      h += Math.max(7.2, maxL * 3.4 + 3.0);
+    });
+    return h;
+  };
+
+  const headRow = [[
+    { content: 'HARI / TANGGAL', colSpan: 2, styles: { fillColor: GREEN, textColor: [0, 0, 0], halign: 'center', valign: 'middle', fontStyle: 'bold' } },
+    { content: 'WAKTU', styles: { fillColor: GREEN, textColor: [0, 0, 0], halign: 'center', valign: 'middle', fontStyle: 'bold' } },
+    { content: '', styles: { fillColor: YELLOW, cellPadding: 0 } },
+    { content: 'LAB A', styles: { fillColor: GREEN, textColor: [0, 0, 0], halign: 'center', valign: 'middle', fontStyle: 'bold' } },
+    { content: '', styles: { fillColor: YELLOW, cellPadding: 0 } },
+    { content: 'LAB B', styles: { fillColor: GREEN, textColor: [0, 0, 0], halign: 'center', valign: 'middle', fontStyle: 'bold' } }
+  ]];
+
+  // Bagi grup hari ke potongan halaman utuh
+  const pageChunks = [];
+  let curChunk = [];
+  let usedY = cursorY + 9; // tinggi header tabel ~9 mm
+
+  groups.forEach((grp) => {
+    const hGrp = estHeightGroup(grp);
+    const sepH = curChunk.length > 0 ? 4.2 : 0;
+    if (curChunk.length > 0 && usedY + sepH + hGrp > pageBottom) {
+      pageChunks.push(curChunk);
+      curChunk = [grp];
+      usedY = 14 + 9 + hGrp;
+    } else {
+      curChunk.push(grp);
+      usedY += sepH + hGrp;
+    }
+  });
+  if (curChunk.length > 0) pageChunks.push(curChunk);
+
+  let lastTableY = cursorY;
+
+  pageChunks.forEach((chunk, pIdx) => {
+    if (pIdx > 0) {
+      doc.addPage();
+      cursorY = 14;
+    }
+
+    const bodyRows = [];
+    chunk.forEach((grp, gIdx) => {
+      grp.slots.forEach((slot, sIdx) => {
+        const txtA = slot.labA.map(x => x.label_kelas_pdf).join('\n');
+        const txtB = slot.labB.map(x => x.label_kelas_pdf).join('\n');
+        const row = [];
+        if (sIdx === 0) {
+          row.push({
+            content: grp.infoTanggal.hari,
+            rowSpan: grp.slots.length,
+            styles: { halign: 'center', valign: 'middle', fontStyle: 'bold', fontSize: 8 }
+          });
+          row.push({
+            content: grp.infoTanggal.tanggalPendek,
+            rowSpan: grp.slots.length,
+            styles: { halign: 'center', valign: 'middle', fontStyle: 'bold', fontSize: 7.8 }
+          });
+        }
+        row.push({ content: slot.waktu, styles: { halign: 'center', valign: 'middle', fontSize: 7.8 } });
+        row.push({ content: '', styles: { fillColor: YELLOW, cellPadding: 0 } });
+        row.push({ content: txtA, styles: { halign: 'left', valign: 'middle', fontSize: 7.6 } });
+        row.push({ content: '', styles: { fillColor: YELLOW, cellPadding: 0 } });
+        row.push({ content: txtB, styles: { halign: 'left', valign: 'middle', fontSize: 7.6 } });
+        bodyRows.push(row);
+      });
+
+      if (gIdx < chunk.length - 1) {
+        bodyRows.push([
+          { content: '', colSpan: 3, styles: { fillColor: GREEN, minCellHeight: 4, cellPadding: 0 } },
+          { content: '', styles: { fillColor: YELLOW, minCellHeight: 4, cellPadding: 0 } },
+          { content: '', styles: { fillColor: GREEN, minCellHeight: 4, cellPadding: 0 } },
+          { content: '', styles: { fillColor: YELLOW, minCellHeight: 4, cellPadding: 0 } },
+          { content: '', styles: { fillColor: GREEN, minCellHeight: 4, cellPadding: 0 } }
+        ]);
+      }
+    });
+
+    doc.autoTable({
+      startY: cursorY,
+      margin: { left: marginLeft, right: marginRight, top: 14, bottom: 13 },
+      head: headRow,
+      body: bodyRows,
+      theme: 'grid',
+      styles: {
+        font: 'times',
+        fontSize: 8,
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        lineWidth: 0.25,
+        cellPadding: { top: 1.5, right: 1.8, bottom: 1.5, left: 1.8 },
+        overflow: 'linebreak'
+      },
+      headStyles: {
+        font: 'times',
+        fontStyle: 'bold',
+        fontSize: 8.2,
+        minCellHeight: 8.5,
+        lineColor: [0, 0, 0],
+        lineWidth: 0.25
+      },
+      columnStyles: {
+        0: { cellWidth: colWidths[0] },
+        1: { cellWidth: colWidths[1] },
+        2: { cellWidth: colWidths[2] },
+        3: { cellWidth: colWidths[3] },
+        4: { cellWidth: colWidths[4] },
+        5: { cellWidth: colWidths[5] },
+        6: { cellWidth: colWidths[6] }
+      }
+    });
+
+    lastTableY = doc.lastAutoTable ? doc.lastAutoTable.finalY : cursorY + 20;
+  });
+
+  // Catatan Bawah & Tanda Tangan
+  const catatanLines = String(periode.catatan_bawah || '')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.5);
+  const catatanWrapped = catatanLines.map(line => doc.splitTextToSize(line, contentWidth));
+  const tinggiCatatan = catatanWrapped.reduce((sum, arr) => sum + arr.length * 3.8 + 0.8, 0);
+  const tinggiTTD = 31;
+  let blockY = lastTableY + 7;
+
+  if (blockY + tinggiCatatan + 6 + tinggiTTD > pageBottom) {
+    doc.addPage();
+    blockY = 18;
+  }
+
+  catatanWrapped.forEach(arr => {
+    doc.text(arr, marginLeft, blockY);
+    blockY += arr.length * 3.8 + 0.8;
+  });
+
+  const ttdY = blockY + 8;
+  const centerX = pageWidth / 2;
+  const kota = normalisasiTeks(periode.kota_surat) || 'Samarinda';
+  const tglSurat = formatTanggalSuratIndo(periode.tanggal_surat);
+  const jabatan = normalisasiTeks(periode.jabatan_penandatangan) || 'KUPA. Bahasa';
+  const namaTTD = normalisasiTeks(periode.nama_penandatangan);
+  const nipClean = normalisasiTeks(periode.nip_penandatangan).replace(/^NIP\.?\s*/i, '');
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(`${kota}, ${tglSurat}`, centerX, ttdY, { align: 'center' });
+  doc.text(jabatan, centerX, ttdY + 6, { align: 'center' });
+  if (namaTTD) doc.text(namaTTD, centerX, ttdY + 22, { align: 'center' });
+  if (nipClean) doc.text(`NIP ${nipClean}`, centerX, ttdY + 27, { align: 'center' });
+
+  return doc;
+}
+
+function renderPratinjauPdfRekap(periode, items) {
+  const konten = document.getElementById('kontenRekapJadwal');
+  if (!konten) return;
+
+  if (!periode || !items || items.length === 0) {
+    stateRekapJadwal.pdfDoc = null;
+    konten.innerHTML = `
+      <div class="max-w-lg mx-auto my-12 p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center space-y-2">
+        <i class="ri-file-pdf-line text-3xl text-slate-300"></i>
+        <p class="text-sm font-bold text-slate-700">Pratinjau PDF belum tersedia</p>
+        <p class="text-xs text-slate-500">Belum ada jadwal di periode ini. Kunci sesi ujian atau tambahkan baris manual terlebih dahulu.</p>
+      </div>
+    `;
+    return;
+  }
+
+  try {
+    const doc = buildDocRekapJadwalPdf(periode, items);
+    stateRekapJadwal.pdfDoc = doc;
+
+    const blob = doc.output('blob');
+    if (stateRekapJadwal.pdfObjectUrl) {
+      URL.revokeObjectURL(stateRekapJadwal.pdfObjectUrl);
+    }
+    stateRekapJadwal.pdfObjectUrl = URL.createObjectURL(blob);
+
+    konten.innerHTML = `<iframe id="iframePreviewRekapPdf" src="${stateRekapJadwal.pdfObjectUrl}" class="w-full h-full min-h-[500px] rounded-xl border border-slate-300 bg-white shadow-inner"></iframe>`;
+  } catch (err) {
+    konten.innerHTML = `<div class="p-6 text-center text-rose-600 text-xs font-bold">Gagal membuat pratinjau PDF: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function unduhPdfRekapJadwal() {
+  const periode = getPeriodeDipilihRekap();
+  if (!periode || stateRekapJadwal.itemList.length === 0) {
+    alert('Belum ada jadwal di periode ini untuk diunduh.');
+    return;
+  }
+  const doc = stateRekapJadwal.pdfDoc || buildDocRekapJadwalPdf(periode, stateRekapJadwal.itemList);
+  const slug = normalisasiTeks(periode.nama_periode).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  doc.save(`Rekap_Jadwal_${stateRekapJadwal.jenisTes}_${slug || 'Polnes'}.pdf`);
+}
+
+function cetakPdfRekapJadwal() {
+  const iframe = document.getElementById('iframePreviewRekapPdf');
+  if (!iframe) {
+    stateRekapJadwal.viewMode = 'pdf';
+    renderModalRekapJadwal();
+    setTimeout(() => {
+      const f = document.getElementById('iframePreviewRekapPdf');
+      if (f && f.contentWindow) f.contentWindow.print();
+    }, 300);
+    return;
+  }
+  if (iframe.contentWindow) iframe.contentWindow.print();
 }
