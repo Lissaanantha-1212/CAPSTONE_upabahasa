@@ -2529,6 +2529,9 @@ async function loadHistoriJadwalDariSupabase() {
             <button onclick="bukaPreviewPDF(${Number(item.id)})" class="px-2.5 py-1.5 bg-rose-500 hover:bg-rose-600 text-white rounded-lg text-[10px] font-bold transition-all shadow-sm flex items-center gap-1">
               <i class="ri-file-pdf-line"></i> PDF
             </button>
+            <button type="button" onclick="bukaModalEditHistori(${Number(item.id)})" title="Edit jadwal sesi ini" class="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10px] font-bold transition-all shadow-sm flex items-center gap-1 whitespace-nowrap">
+              <i class="ri-pencil-line"></i> Edit
+            </button>
             <button onclick="hapusHistoriJadwal(${Number(item.id)})" class="px-2 py-1.5 bg-slate-200 hover:bg-rose-500 hover:text-white text-slate-600 rounded-lg text-[10px] transition-all">
               <i class="ri-delete-bin-line"></i>
             </button>
@@ -3015,4 +3018,545 @@ async function bukaPreviewPDF(jadwalId) {
 function tutupPreviewPDF() {
   const modal = document.getElementById('pdfPreviewModal');
   if (modal) modal.classList.add('hidden');
+}
+/* ============================================================================
+ * FITUR EDIT HISTORI JADWAL SESI UJIAN TERKUNCI (MODAL DINAMIS + KONFIRMASI)
+ * ============================================================================ */
+
+let stateEditHistori = {
+  jadwalLama: null,
+  payloadBaru: null,
+  sedangMenyimpan: false
+};
+
+function getOpsiSesiByJenisTes(jenisTes, sesiAktif = '') {
+  const jenis = String(jenisTes || '').toUpperCase();
+  let opsi = [];
+
+  if (jenis === 'SSPECT') {
+    opsi = [
+      'SESI 1 (08.00 - 10.30 WITA)',
+      'SESI 2 (10.30 - 13.00 WITA)',
+      'SESI 3 (14.00 - 16.30 WITA)'
+    ];
+  } else {
+    opsi = [
+      'SESI 1 (08.00 - 10.00 WITA)',
+      'SESI 2 (10.00 - 12.00 WITA)',
+      'SESI 3 (14.00 - 16.00 WITA)'
+    ];
+  }
+
+  const sesiClean = normalisasiTeks(sesiAktif);
+  if (sesiClean && !opsi.some(o => o.toUpperCase() === sesiClean.toUpperCase())) {
+    opsi.unshift(sesiClean);
+  }
+  return opsi;
+}
+
+function getOpsiSelectDariDom(elementId, fallbackList, nilaiAktif = '') {
+  const el = document.getElementById(elementId);
+  const hasil = [];
+
+  if (el && el.tagName === 'SELECT') {
+    Array.from(el.options).forEach(opt => {
+      const val = normalisasiTeks(opt.value);
+      if (val && !opt.disabled && !hasil.some(h => h.toUpperCase() === val.toUpperCase())) {
+        hasil.push(val);
+      }
+    });
+  }
+
+  if (hasil.length === 0) {
+    fallbackList.forEach(item => {
+      const val = normalisasiTeks(item);
+      if (val && !hasil.some(h => h.toUpperCase() === val.toUpperCase())) {
+        hasil.push(val);
+      }
+    });
+  }
+
+  const aktifClean = normalisasiTeks(nilaiAktif);
+  if (aktifClean && !hasil.some(h => h.toUpperCase() === aktifClean.toUpperCase())) {
+    hasil.unshift(aktifClean);
+  }
+
+  return hasil;
+}
+
+function ensureModalEditHistori() {
+  let modalEdit = document.getElementById('modalEditHistoriJadwal');
+  let modalKonfirmasi = document.getElementById('modalKonfirmasiSimpanEditJadwal');
+
+  if (!modalEdit) {
+    modalEdit = document.createElement('div');
+    modalEdit.id = 'modalEditHistoriJadwal';
+    modalEdit.className = 'hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4';
+    modalEdit.style.zIndex = '1000';
+    modalEdit.innerHTML = `
+      <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center text-lg shrink-0">
+              <i class="ri-edit-box-line"></i>
+            </div>
+            <div>
+              <h3 class="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">Edit Jadwal Sesi Ujian</h3>
+              <p id="editHistoriSubtitle" class="text-[11px] text-slate-500 mt-0.5">Perbarui jadwal yang sudah terkunci</p>
+            </div>
+          </div>
+          <button type="button" onclick="tutupModalEditHistori()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center transition-colors shrink-0" aria-label="Tutup">
+            <i class="ri-close-line text-lg"></i>
+          </button>
+        </div>
+
+        <form id="formEditHistoriJadwal" onsubmit="prosesKlikSimpanEditHistori(event)" class="p-6 space-y-4">
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Info Sesi Terkunci</span>
+              <span id="editHistoriInfoRingkas" class="font-extrabold text-slate-800 truncate block">-</span>
+            </div>
+            <span id="editHistoriBadgeMhs" class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold shrink-0">0 Mahasiswa</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label for="editHistoriJenisTes" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Jenis Tes *</label>
+              <select id="editHistoriJenisTes" required onchange="perbaruiOpsiSesiEditHistori()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none"></select>
+            </div>
+
+            <div>
+              <label for="editHistoriTanggal" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Tanggal Ujian *</label>
+              <input type="date" id="editHistoriTanggal" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none">
+            </div>
+          </div>
+
+          <div>
+            <label for="editHistoriKelas" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Nama Kelas *</label>
+            <input type="text" id="editHistoriKelas" required placeholder="Contoh: 6A (TI)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white uppercase focus:border-amber-500 outline-none">
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label for="editHistoriSesi" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Sesi Ujian *</label>
+              <select id="editHistoriSesi" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none"></select>
+            </div>
+
+            <div>
+              <label for="editHistoriLab" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Ruang Lab *</label>
+              <select id="editHistoriLab" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none"></select>
+            </div>
+          </div>
+
+          <div id="editHistoriErrorBox" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 text-[11px] font-bold leading-relaxed"></div>
+
+          <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="tutupModalEditHistori()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors">
+              Batal
+            </button>
+            <button type="submit" id="btnSubmitEditHistori" class="px-5 py-2 rounded-xl bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-all">
+              <i class="ri-save-line text-sm"></i>
+              <span>Simpan</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    modalEdit.addEventListener('click', (ev) => {
+      if (ev.target === modalEdit && !stateEditHistori.sedangMenyimpan) {
+        tutupModalEditHistori();
+      }
+    });
+
+    document.body.appendChild(modalEdit);
+  }
+
+  if (!modalKonfirmasi) {
+    modalKonfirmasi = document.createElement('div');
+    modalKonfirmasi.id = 'modalKonfirmasiSimpanEditJadwal';
+    modalKonfirmasi.className = 'hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4';
+    modalKonfirmasi.style.zIndex = '1010';
+    modalKonfirmasi.innerHTML = `
+      <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="p-6 space-y-4">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center text-xl shrink-0">
+              <i class="ri-question-line"></i>
+            </div>
+            <div>
+              <h4 class="text-sm sm:text-base font-extrabold text-slate-900">Yakin ingin disimpan?</h4>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+                Perubahan berikut akan langsung diperbarui pada data histori jadwal terkunci dan dokumen Berita Acara PDF:
+              </p>
+            </div>
+          </div>
+
+          <div id="listPerubahanEditHistori" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] space-y-2 text-slate-700"></div>
+
+          <div class="flex items-center justify-end gap-2 pt-2">
+            <button type="button" id="btnBatalSimpanEditHistori" onclick="batalSimpanEditHistori()" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold transition-colors">
+              Batal Simpan
+            </button>
+            <button type="button" id="btnYakinSimpanEditHistori" onclick="eksekusiSimpanEditHistori()" class="px-5 py-2 rounded-xl bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-all">
+              <i class="ri-check-line text-sm"></i>
+              <span>Yakin, Simpan</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    modalKonfirmasi.addEventListener('click', (ev) => {
+      if (ev.target === modalKonfirmasi && !stateEditHistori.sedangMenyimpan) {
+        batalSimpanEditHistori();
+      }
+    });
+
+    document.body.appendChild(modalKonfirmasi);
+  }
+
+  if (!window.__listenerEscEditHistoriTerpasang) {
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape' || stateEditHistori.sedangMenyimpan) return;
+      const mKonf = document.getElementById('modalKonfirmasiSimpanEditJadwal');
+      const mEdit = document.getElementById('modalEditHistoriJadwal');
+      if (mKonf && !mKonf.classList.contains('hidden')) {
+        batalSimpanEditHistori();
+      } else if (mEdit && !mEdit.classList.contains('hidden')) {
+        tutupModalEditHistori();
+      }
+    });
+    window.__listenerEscEditHistoriTerpasang = true;
+  }
+
+  return { modalEdit, modalKonfirmasi };
+}
+
+function tampilkanErrorEditHistori(pesan) {
+  const errorBox = document.getElementById('editHistoriErrorBox');
+  if (!errorBox) return;
+  if (pesan) {
+    errorBox.textContent = pesan;
+    errorBox.classList.remove('hidden');
+  } else {
+    errorBox.textContent = '';
+    errorBox.classList.add('hidden');
+  }
+}
+
+function perbaruiOpsiSesiEditHistori(sesiDipilih = '') {
+  const selectJenis = document.getElementById('editHistoriJenisTes');
+  const selectSesi = document.getElementById('editHistoriSesi');
+  if (!selectJenis || !selectSesi) return;
+
+  const sesiSaatIni = sesiDipilih || selectSesi.value || '';
+  const daftarSesi = getOpsiSesiByJenisTes(selectJenis.value, sesiDipilih || '');
+
+  selectSesi.innerHTML = daftarSesi
+    .map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`)
+    .join('');
+
+  const matchExact = sesiDipilih
+    ? daftarSesi.find(s => s.toUpperCase() === sesiDipilih.toUpperCase())
+    : '';
+  if (matchExact) {
+    selectSesi.value = matchExact;
+  } else {
+    // Jika jenis tes berubah, sesuaikan nomor urut sesi (mis. SESI 1 -> SESI 1)
+    const matchNomor = String(sesiSaatIni).match(/SESI\s*(\d+)/i);
+    if (matchNomor) {
+      const opsiCocok = daftarSesi.find(s => new RegExp(`SESI\\s*${matchNomor[1]}\\b`, 'i').test(s));
+      if (opsiCocok) {
+        selectSesi.value = opsiCocok;
+      }
+    }
+  }
+}
+
+async function bukaModalEditHistori(jadwalId) {
+  try {
+    const { data: item, error } = await window.supabaseClient
+      .from('jadwal_log')
+      .select('*')
+      .eq('id', jadwalId)
+      .single();
+
+    if (error) throw error;
+    if (!item) {
+      alert('Data jadwal tidak ditemukan.');
+      return;
+    }
+
+    stateEditHistori.jadwalLama = item;
+    stateEditHistori.payloadBaru = null;
+    stateEditHistori.sedangMenyimpan = false;
+
+    const { modalEdit } = ensureModalEditHistori();
+
+    const selectJenis = document.getElementById('editHistoriJenisTes');
+    const inputTanggal = document.getElementById('editHistoriTanggal');
+    const inputKelas = document.getElementById('editHistoriKelas');
+    const selectLab = document.getElementById('editHistoriLab');
+
+    const opsiJenis = getOpsiSelectDariDom('selectJenisTes', ['TOEFL', 'SSPECT'], item.jenis_tes);
+    selectJenis.innerHTML = opsiJenis
+      .map(j => `<option value="${escapeHtml(j)}">${escapeHtml(j)}</option>`)
+      .join('');
+    const matchJenis = opsiJenis.find(j => j.toUpperCase() === normalisasiTeks(item.jenis_tes).toUpperCase());
+    selectJenis.value = matchJenis || opsiJenis[0];
+
+    const opsiLab = getOpsiSelectDariDom('selectLab', ['Lab A', 'Lab B'], item.ruang_lab);
+    selectLab.innerHTML = opsiLab
+      .map(l => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`)
+      .join('');
+    const matchLab = opsiLab.find(l => l.toUpperCase() === normalisasiTeks(item.ruang_lab).toUpperCase());
+    selectLab.value = matchLab || opsiLab[0];
+
+    inputTanggal.value = String(item.tanggal || '').slice(0, 10);
+    inputKelas.value = normalisasiTeks(item.nama_kelas);
+
+    perbaruiOpsiSesiEditHistori(normalisasiTeks(item.sesi));
+
+    const infoRingkas = document.getElementById('editHistoriInfoRingkas');
+    const badgeMhs = document.getElementById('editHistoriBadgeMhs');
+    const subtitle = document.getElementById('editHistoriSubtitle');
+    if (infoRingkas) infoRingkas.textContent = `${item.jenis_tes || '-'} • ${item.nama_kelas || '-'}`;
+    if (badgeMhs) badgeMhs.textContent = `${Number(item.jumlah_mhs) || 0} Mahasiswa`;
+    if (subtitle) subtitle.textContent = `ID Jadwal #${item.id} • Status: ${item.status || 'TERKUNCI'}`;
+
+    tampilkanErrorEditHistori('');
+
+    modalEdit.classList.remove('hidden');
+    modalEdit.classList.add('flex');
+    document.body.classList.add('overflow-hidden');
+  } catch (err) {
+    alert('Gagal memuat data jadwal untuk diedit: ' + err.message);
+  }
+}
+
+function tutupModalEditHistori() {
+  const modalEdit = document.getElementById('modalEditHistoriJadwal');
+  const modalKonfirmasi = document.getElementById('modalKonfirmasiSimpanEditJadwal');
+
+  if (modalKonfirmasi) {
+    modalKonfirmasi.classList.add('hidden');
+    modalKonfirmasi.classList.remove('flex');
+  }
+  if (modalEdit) {
+    modalEdit.classList.add('hidden');
+    modalEdit.classList.remove('flex');
+  }
+
+  document.body.classList.remove('overflow-hidden');
+  stateEditHistori.jadwalLama = null;
+  stateEditHistori.payloadBaru = null;
+  stateEditHistori.sedangMenyimpan = false;
+  tampilkanErrorEditHistori('');
+}
+
+function batalSimpanEditHistori() {
+  const modalKonfirmasi = document.getElementById('modalKonfirmasiSimpanEditJadwal');
+  if (modalKonfirmasi) {
+    modalKonfirmasi.classList.add('hidden');
+    modalKonfirmasi.classList.remove('flex');
+  }
+  stateEditHistori.payloadBaru = null;
+}
+
+async function prosesKlikSimpanEditHistori(e) {
+  e.preventDefault();
+  if (!stateEditHistori.jadwalLama || stateEditHistori.sedangMenyimpan) return;
+
+  tampilkanErrorEditHistori('');
+
+  const lama = stateEditHistori.jadwalLama;
+  const jenisBaru = normalisasiTeks(document.getElementById('editHistoriJenisTes').value).toUpperCase();
+  const tanggalBaru = normalisasiTeks(document.getElementById('editHistoriTanggal').value);
+  const kelasBaru = normalisasiTeks(document.getElementById('editHistoriKelas').value).toUpperCase();
+  const sesiBaru = normalisasiTeks(document.getElementById('editHistoriSesi').value);
+  const labBaru = normalisasiTeks(document.getElementById('editHistoriLab').value);
+
+  if (!jenisBaru || !tanggalBaru || !kelasBaru || !sesiBaru || !labBaru) {
+    tampilkanErrorEditHistori('Semua kolom jadwal wajib diisi.');
+    return;
+  }
+
+  const perubahan = [];
+  if (String(lama.jenis_tes || '').toUpperCase() !== jenisBaru) {
+    perubahan.push({ label: 'Jenis Tes', dari: lama.jenis_tes || '-', ke: jenisBaru });
+  }
+  if (normalisasiTeks(lama.nama_kelas).toUpperCase() !== kelasBaru) {
+    perubahan.push({ label: 'Kelas', dari: lama.nama_kelas || '-', ke: kelasBaru });
+  }
+  if (String(lama.tanggal || '').slice(0, 10) !== tanggalBaru) {
+    perubahan.push({ label: 'Tanggal', dari: lama.tanggal || '-', ke: tanggalBaru });
+  }
+  if (normalisasiTeks(lama.sesi) !== sesiBaru) {
+    perubahan.push({ label: 'Sesi', dari: lama.sesi || '-', ke: sesiBaru });
+  }
+  if (normalisasiTeks(lama.ruang_lab).toUpperCase() !== labBaru.toUpperCase()) {
+    perubahan.push({ label: 'Ruang Lab', dari: lama.ruang_lab || '-', ke: labBaru });
+  }
+
+  if (perubahan.length === 0) {
+    tampilkanErrorEditHistori('Tidak ada perubahan data untuk disimpan.');
+    return;
+  }
+
+  const btnSubmit = document.getElementById('btnSubmitEditHistori');
+  const originalHtml = btnSubmit ? btnSubmit.innerHTML : '';
+  if (btnSubmit) {
+    btnSubmit.disabled = true;
+    btnSubmit.innerHTML = '<span>Memeriksa jadwal...</span>';
+  }
+
+  try {
+    const seluruhJadwal = await fetchSemuaBarisSupabase('jadwal_log', '*', 'id', false);
+    const jadwalLain = (seluruhJadwal || []).filter(j => Number(j.id) !== Number(lama.id));
+
+    // Validasi nama kelas ganda (kecuali baris yang sedang diedit)
+    const daftarKelasBaru = splitDaftarKelas(kelasBaru);
+    const jadwalDuplikat = jadwalLain.find(j =>
+      splitDaftarKelas(j.nama_kelas).some(k => daftarKelasBaru.includes(k))
+    );
+    if (jadwalDuplikat) {
+      tampilkanErrorEditHistori(
+        `[DITOLAK] Nama kelas "${jadwalDuplikat.nama_kelas}" sudah dipakai pada ${jadwalDuplikat.tanggal} (${jadwalDuplikat.sesi} - ${jadwalDuplikat.ruang_lab}).`
+      );
+      return;
+    }
+
+    // Validasi bentrok lab fisik pada tanggal & sesi yang sama
+    const sesiBentrokList = jadwalLain.filter(
+      s => String(s.tanggal || '').slice(0, 10) === tanggalBaru && normalisasiTeks(s.sesi) === sesiBaru
+    );
+
+    const labDipakai = sesiBentrokList.find(s => normalisasiTeks(s.ruang_lab).toUpperCase() === labBaru.toUpperCase());
+    if (labDipakai) {
+      tampilkanErrorEditHistori(
+        `[DITOLAK] ${labBaru} pada tanggal ${tanggalBaru} (${sesiBaru}) sudah digunakan oleh kelas "${labDipakai.nama_kelas}" (${labDipakai.jenis_tes}).`
+      );
+      return;
+    }
+
+    // Validasi aturan pasangan lab tidak boleh sama-sama 30 mahasiswa penuh
+    const labLain = sesiBentrokList.find(s => normalisasiTeks(s.ruang_lab).toUpperCase() !== labBaru.toUpperCase());
+    if (labLain && Number(labLain.jumlah_mhs) === 30 && Number(lama.jumlah_mhs) === 30) {
+      tampilkanErrorEditHistori(
+        `[DITOLAK] Aturan UPA Bahasa: Lab pasangan (${labLain.ruang_lab}) sudah berisi 30 mahasiswa penuh. ${labBaru} tidak boleh sama-sama 30 orang penuh di sesi yang sama!`
+      );
+      return;
+    }
+
+    stateEditHistori.payloadBaru = {
+      jenis_tes: jenisBaru,
+      nama_kelas: kelasBaru,
+      tanggal: tanggalBaru,
+      sesi: sesiBaru,
+      ruang_lab: labBaru
+    };
+
+    const listEl = document.getElementById('listPerubahanEditHistori');
+    if (listEl) {
+      listEl.innerHTML = perubahan.map(p => `
+        <div class="flex flex-col gap-0.5 pb-2 last:pb-0 border-b last:border-b-0 border-slate-200">
+          <span class="font-bold text-slate-500 uppercase text-[10px]">${escapeHtml(p.label)}</span>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="line-through text-rose-500 font-semibold">${escapeHtml(p.dari)}</span>
+            <i class="ri-arrow-right-line text-slate-400"></i>
+            <span class="text-emerald-700 font-extrabold">${escapeHtml(p.ke)}</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    const { modalKonfirmasi } = ensureModalEditHistori();
+    modalKonfirmasi.classList.remove('hidden');
+    modalKonfirmasi.classList.add('flex');
+  } catch (err) {
+    tampilkanErrorEditHistori('Gagal memeriksa bentrok jadwal: ' + err.message);
+  } finally {
+    if (btnSubmit) {
+      btnSubmit.disabled = false;
+      btnSubmit.innerHTML = originalHtml;
+    }
+  }
+}
+
+async function eksekusiSimpanEditHistori() {
+  if (!stateEditHistori.jadwalLama || !stateEditHistori.payloadBaru || stateEditHistori.sedangMenyimpan) {
+    return;
+  }
+
+  const lama = stateEditHistori.jadwalLama;
+  const baru = stateEditHistori.payloadBaru;
+  const btnYakin = document.getElementById('btnYakinSimpanEditHistori');
+  const btnBatal = document.getElementById('btnBatalSimpanEditHistori');
+
+  stateEditHistori.sedangMenyimpan = true;
+  if (btnYakin) {
+    btnYakin.disabled = true;
+    btnYakin.innerHTML = '<span>Menyimpan...</span>';
+  }
+  if (btnBatal) btnBatal.disabled = true;
+
+  try {
+    const { data: updatedRows, error: errJadwal } = await window.supabaseClient
+      .from('jadwal_log')
+      .update({
+        jenis_tes: baru.jenis_tes,
+        nama_kelas: baru.nama_kelas,
+        tanggal: baru.tanggal,
+        sesi: baru.sesi,
+        ruang_lab: baru.ruang_lab
+      })
+      .eq('id', lama.id)
+      .select();
+
+    if (errJadwal) throw errJadwal;
+    if (!updatedRows || updatedRows.length === 0) {
+      throw new Error('Tidak ada baris yang diperbarui. Periksa izin UPDATE (RLS policy) tabel jadwal_log di Supabase.');
+    }
+
+    // Sinkronkan nama_kelas di peserta_ujian bila nama kelas ikut diubah
+    if (normalisasiTeks(lama.nama_kelas).toUpperCase() !== baru.nama_kelas) {
+      const { error: errPeserta } = await window.supabaseClient
+        .from('peserta_ujian')
+        .update({ nama_kelas: baru.nama_kelas })
+        .eq('jadwal_id', lama.id);
+
+      if (errPeserta) {
+        // Rollback nama_kelas di jadwal_log agar kedua tabel tetap sinkron
+        await window.supabaseClient
+          .from('jadwal_log')
+          .update({ nama_kelas: lama.nama_kelas })
+          .eq('id', lama.id);
+
+        stateEditHistori.jadwalLama = {
+          ...lama,
+          jenis_tes: baru.jenis_tes,
+          tanggal: baru.tanggal,
+          sesi: baru.sesi,
+          ruang_lab: baru.ruang_lab
+        };
+        await loadHistoriJadwalDariSupabase();
+        throw new Error('Gagal memperbarui nama kelas peserta ujian (nama kelas dikembalikan; perubahan jadwal lain tersimpan): ' + errPeserta.message);
+      }
+    }
+
+    tutupModalEditHistori();
+    await loadHistoriJadwalDariSupabase();
+    alert('Perubahan jadwal berhasil disimpan!');
+  } catch (err) {
+    batalSimpanEditHistori();
+    tampilkanErrorEditHistori('Gagal menyimpan perubahan: ' + err.message);
+  } finally {
+    stateEditHistori.sedangMenyimpan = false;
+    if (btnYakin) {
+      btnYakin.disabled = false;
+      btnYakin.innerHTML = '<i class="ri-check-line text-sm"></i><span>Yakin, Simpan</span>';
+    }
+    if (btnBatal) btnBatal.disabled = false;
+  }
 }
