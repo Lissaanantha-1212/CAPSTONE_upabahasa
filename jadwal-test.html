@@ -389,9 +389,14 @@
 
       <!-- KOTAK TABEL HISTORI JADWAL SESI & PREVIEW PDF -->
       <div class="bg-white rounded-2xl p-6 shadow-sm border border-slate-200">
-        <div class="mb-6">
-          <h3 class="text-[15px] font-bold text-slate-800">Histori Jadwal Sesi Ujian Terkunci</h3>
-          <p class="text-xs text-slate-500 mt-1">Daftar sesi ujian yang telah dikunci beserta opsi cetak Berita Acara PDF.</p>
+        <div class="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 class="text-[15px] font-bold text-slate-800">Histori Jadwal Sesi Ujian Terkunci</h3>
+            <p class="text-xs text-slate-500 mt-1">Daftar sesi ujian yang telah dikunci beserta opsi cetak Berita Acara PDF.</p>
+          </div>
+          <button type="button" id="btnBukaRekapJadwal" onclick="bukaModalRekapJadwal()" class="px-4 py-2.5 bg-polnes-main hover:bg-emerald-600 text-white rounded-xl text-xs font-extrabold transition-all shadow-sm flex items-center justify-center gap-2 shrink-0">
+            <i class="ri-calendar-todo-line text-base"></i><span>Rekap Jadwal &amp; PDF</span>
+          </button>
         </div>
 
         <div class="overflow-x-auto rounded-xl border border-slate-100">
@@ -442,6 +447,329 @@
       </div>
       <div class="flex-1 bg-slate-100 p-4">
         <iframe id="pdfPreviewIframe" class="w-full h-full rounded-xl border border-slate-300 bg-white shadow-inner"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL EDIT JADWAL SESI UJIAN (HISTORI TERKUNCI) -->
+  <div id="modalEditHistoriJadwal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4" style="z-index: 1000;">
+    <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center text-lg shrink-0">
+            <i class="ri-edit-box-line"></i>
+          </div>
+          <div>
+            <h3 class="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">Edit Jadwal Sesi Ujian</h3>
+            <p id="editHistoriSubtitle" class="text-[11px] text-slate-500 mt-0.5">Perbarui jadwal yang sudah terkunci</p>
+          </div>
+        </div>
+        <button type="button" onclick="tutupModalEditHistori()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center transition-colors shrink-0" aria-label="Tutup">
+          <i class="ri-close-line text-lg"></i>
+        </button>
+      </div>
+
+      <form id="formEditHistoriJadwal" onsubmit="prosesKlikSimpanEditHistori(event)" class="p-6 space-y-4">
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs">
+          <div class="min-w-0">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Info Sesi Terkunci</span>
+            <span id="editHistoriInfoRingkas" class="font-extrabold text-slate-800 truncate block">-</span>
+          </div>
+          <span id="editHistoriBadgeMhs" class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold shrink-0">0 Mahasiswa</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label for="editHistoriJenisTes" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Jenis Tes *</label>
+            <select id="editHistoriJenisTes" required onchange="perbaruiOpsiSesiEditHistori()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none"></select>
+          </div>
+
+          <div>
+            <label for="editHistoriTanggal" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Tanggal Ujian *</label>
+            <input type="date" id="editHistoriTanggal" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none">
+          </div>
+        </div>
+
+        <div>
+          <label for="editHistoriKelas" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Nama Kelas *</label>
+          <input type="text" id="editHistoriKelas" required placeholder="Contoh: 6A (TI)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white uppercase focus:border-amber-500 outline-none">
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label for="editHistoriSesi" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Sesi Ujian *</label>
+            <select id="editHistoriSesi" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none"></select>
+          </div>
+
+          <div>
+            <label for="editHistoriLab" class="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Ruang Lab *</label>
+            <select id="editHistoriLab" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white focus:border-amber-500 outline-none"></select>
+          </div>
+        </div>
+
+        <div id="editHistoriErrorBox" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 text-[11px] font-bold leading-relaxed"></div>
+
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="tutupModalEditHistori()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors">
+            Batal
+          </button>
+          <button type="submit" id="btnSubmitEditHistori" class="px-5 py-2 rounded-xl bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-all">
+            <i class="ri-save-line text-sm"></i>
+            <span>Simpan</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL KONFIRMASI SIMPAN EDIT JADWAL -->
+  <div id="modalKonfirmasiSimpanEditJadwal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4" style="z-index: 1010;">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="p-6 space-y-4">
+        <div class="flex items-start gap-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center text-xl shrink-0">
+            <i class="ri-question-line"></i>
+          </div>
+          <div>
+            <h4 class="text-sm sm:text-base font-extrabold text-slate-900">Yakin ingin disimpan?</h4>
+            <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+              Perubahan berikut akan langsung diperbarui pada data histori jadwal terkunci dan dokumen Berita Acara PDF:
+            </p>
+          </div>
+        </div>
+
+        <div id="listPerubahanEditHistori" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] space-y-2 text-slate-700"></div>
+
+        <div class="flex items-center justify-end gap-2 pt-2">
+          <button type="button" id="btnBatalSimpanEditHistori" onclick="batalSimpanEditHistori()" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold transition-colors">
+            Batal Simpan
+          </button>
+          <button type="button" id="btnYakinSimpanEditHistori" onclick="eksekusiSimpanEditHistori()" class="px-5 py-2 rounded-xl bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-all">
+            <i class="ri-check-line text-sm"></i>
+            <span>Yakin, Simpan</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL REKAP JADWAL TES & CETAK PDF -->
+  <div id="modalRekapJadwal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-3 sm:p-5" style="z-index: 950;">
+    <div class="bg-white rounded-2xl w-full max-w-6xl h-[92vh] flex flex-col shadow-2xl overflow-hidden border border-slate-200">
+      <!-- Header Modal -->
+      <div class="px-5 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-polnes-main text-white flex items-center justify-center text-xl shrink-0">
+            <i class="ri-calendar-todo-line"></i>
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">Rekap Jadwal Tes &amp; Cetak PDF (TOEFL &amp; SSPECT)</h3>
+            <p class="text-[11px] text-slate-500 mt-0.5 truncate">Tersimpan aman per periode (tidak terhapus saat nilai dicocokkan di modul hasil tes)</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center bg-slate-200/80 p-1 rounded-xl gap-1">
+            <button type="button" id="tabRekapTOEFL" onclick="gantiTabRekapJenisTes('TOEFL')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all">TOEFL</button>
+            <button type="button" id="tabRekapSSPECT" onclick="gantiTabRekapJenisTes('SSPECT')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all">SSPECT</button>
+          </div>
+          <button type="button" onclick="tutupModalRekapJadwal()" class="w-9 h-9 rounded-xl bg-slate-200 hover:bg-rose-500 hover:text-white text-slate-600 flex items-center justify-center transition-all" aria-label="Tutup">
+            <i class="ri-close-line text-lg"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Toolbar Periode & Aksi -->
+      <div class="px-5 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <label for="selectPeriodeRekap" class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Periode:</label>
+          <select id="selectPeriodeRekap" onchange="gantiPeriodeRekap(this.value)" class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-800 bg-slate-50 max-w-xs outline-none focus:border-polnes-main"></select>
+          <span id="badgeStatusPeriodeRekap" class="px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase">-</span>
+        </div>
+
+        <div id="toolbarAksiPeriodeRekap" class="flex flex-wrap items-center gap-2"></div>
+      </div>
+
+      <!-- Banner Jadwal Lama / Peringatan -->
+      <div id="bannerInfoRekapJadwal" class="hidden px-5 py-2.5 border-b border-amber-200 bg-amber-50 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 shrink-0"></div>
+
+      <!-- Panel Pengaturan Surat (Collapsible) -->
+      <div id="panelPengaturanSuratRekap" class="hidden px-5 py-4 border-b border-slate-200 bg-slate-50/90 max-h-72 overflow-y-auto shrink-0">
+        <form id="formPengaturanSuratRekap" onsubmit="simpanPengaturanPeriodeRekap(event)" class="space-y-3">
+          <div class="flex items-center justify-between">
+            <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Pengaturan Kop, Teks Pemberitahuan &amp; Penandatangan</h4>
+            <button type="button" onclick="togglePanelPengaturanRekap()" class="text-xs font-bold text-slate-500 hover:text-slate-700">Tutup</button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Nama Periode</label>
+              <input id="rekSetNamaPeriode" type="text" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Judul Pemberitahuan</label>
+              <input id="rekSetJudulPemberitahuan" type="text" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Judul Tabel Jadwal</label>
+              <input id="rekSetJudulTabel" type="text" required class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white">
+            </div>
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Teks Pengantar (Pisahkan paragraf dengan 1 baris kosong)</label>
+            <textarea id="rekSetTeksPengantar" rows="3" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white leading-relaxed"></textarea>
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Catatan Bawah (1 baris per poin)</label>
+            <textarea id="rekSetCatatanBawah" rows="3" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white leading-relaxed"></textarea>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Kota Surat</label>
+              <input id="rekSetKota" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tanggal Surat</label>
+              <input id="rekSetTanggalSurat" type="date" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Jabatan TTD</label>
+              <input id="rekSetJabatan" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Nama Penandatangan</label>
+              <input id="rekSetNamaTTD" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">NIP Penandatangan</label>
+              <input id="rekSetNipTTD" type="text" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="submit" id="btnSimpanPengaturanRekap" class="px-4 py-1.5 rounded-lg bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center gap-1">
+              <i class="ri-save-line"></i> Simpan Pengaturan Surat
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Bar Toggle Tampilan Matriks vs PDF -->
+      <div class="px-5 py-2.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="btnViewTabelRekap" onclick="gantiViewModeRekap('tabel')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1">
+            <i class="ri-table-line"></i> Tabel Matriks
+          </button>
+          <button type="button" id="btnViewPdfRekap" onclick="gantiViewModeRekap('pdf')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1">
+            <i class="ri-file-pdf-line"></i> Pratinjau PDF
+          </button>
+        </div>
+        <span id="ringkasanStatRekap" class="text-[11px] font-bold text-slate-600">0 Hari • 0 Kelas • 0 Mahasiswa</span>
+      </div>
+
+      <!-- Konten Utama -->
+      <div id="kontenRekapJadwal" class="flex-1 overflow-auto bg-slate-100 p-4"></div>
+
+      <!-- Footer -->
+      <div class="px-5 py-3 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <p class="text-[11px] text-slate-500">
+          Mengunduh PDF <strong>tidak menghapus atau mereset</strong> data periode. Gunakan tombol <strong>Tutup Periode &amp; Mulai Baru</strong> bila jadwal periode ini sudah final.
+        </p>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="cetakPdfRekapJadwal()" class="px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold flex items-center gap-1.5">
+            <i class="ri-printer-line"></i> Cetak
+          </button>
+          <button type="button" onclick="unduhPdfRekapJadwal()" class="px-4 py-2 rounded-xl bg-polnes-dark hover:bg-green-800 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm">
+            <i class="ri-download-line"></i> Unduh PDF
+          </button>
+          <button type="button" onclick="tutupModalRekapJadwal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
+            Tutup
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL TAMBAH / EDIT ITEM MANUAL REKAP JADWAL -->
+  <div id="modalFormItemRekap" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4" style="z-index: 1020;">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <h4 id="judulModalFormItemRekap" class="text-sm font-extrabold text-slate-900">Tambah Jadwal Manual (Mis. S2)</h4>
+        <button type="button" onclick="tutupModalFormItemRekap()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center">
+          <i class="ri-close-line"></i>
+        </button>
+      </div>
+      <form id="formItemRekap" onsubmit="simpanFormItemRekap(event)" class="p-5 space-y-3.5">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Tanggal *</label>
+            <input type="date" id="itemRekapTanggal" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold">
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Waktu Tampil *</label>
+            <input type="text" id="itemRekapWaktu" required placeholder="08.00 - 10.00 atau 10.30 - 12.30" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold">
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Ruang Lab *</label>
+            <select id="itemRekapLab" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
+              <option value="Lab A">Lab A</option>
+              <option value="Lab B">Lab B</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Jumlah Mhs</label>
+            <input type="number" id="itemRekapJumlah" min="0" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold">
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Label Kelas di PDF Rekap *</label>
+          <input type="text" id="itemRekapLabelPdf" required placeholder="Contoh: S2 PEMASARAN, INOVASI, DAN TEKNOLOGI" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold uppercase">
+          <p class="text-[10px] text-slate-400 mt-1">Mengubah label ini hanya memengaruhi PDF Rekap Jadwal (tidak mengubah tabel jadwal_log).</p>
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="tutupModalFormItemRekap()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">Batal</button>
+          <button type="submit" id="btnSimpanItemRekap" class="px-5 py-2 rounded-xl bg-polnes-main hover:bg-emerald-600 text-white text-xs font-extrabold">Simpan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL TUTUP PERIODE & MULAI PERIODE BARU REKAP JADWAL -->
+  <div id="modalTutupPeriodeRekap" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4" style="z-index: 1030;">
+    <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="p-6 space-y-4">
+        <div class="flex items-start gap-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center text-xl shrink-0">
+            <i class="ri-archive-line"></i>
+          </div>
+          <div>
+            <h4 class="text-sm sm:text-base font-extrabold text-slate-900">Tutup Periode &amp; Mulai Periode Baru</h4>
+            <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+              Periode ini akan diarsipkan dengan status <strong>SELESAI</strong> (tetap bisa dilihat &amp; diunduh kapan saja). Tidak ada data yang dihapus.
+            </p>
+          </div>
+        </div>
+
+        <div id="ringkasanTutupPeriodeRekap" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5 text-slate-700"></div>
+
+        <div id="peringatanAntreanTutupPeriode" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold"></div>
+
+        <div>
+          <label for="inputNamaPeriodeBaruRekap" class="block text-[11px] font-bold uppercase text-slate-600 mb-1">Nama Periode Baru *</label>
+          <input type="text" id="inputNamaPeriodeBaruRekap" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
+        </div>
+
+        <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
+          <input type="checkbox" id="cbKonfirmasiTutupPeriode" onchange="toggleBtnKonfirmasiTutupPeriode()" class="mt-0.5 rounded text-polnes-main">
+          <span>Saya yakin ingin mengarsipkan periode ini dan memulai periode baru yang kosong.</span>
+        </label>
+
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="tutupModalTutupPeriodeRekap()" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold">Batal</button>
+          <button type="button" id="btnKonfirmasiTutupPeriode" onclick="eksekusiTutupPeriodeRekap()" disabled class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-extrabold">
+            Arsipkan &amp; Mulai Baru
+          </button>
+        </div>
       </div>
     </div>
   </div>
