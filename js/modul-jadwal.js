@@ -3795,10 +3795,83 @@ function formatLabelKelasUntukRekapPdf(namaKelas, programStudi = '') {
   return suffixes.length > 0 ? `${prefixProdi} ${suffixes.join(', ')}` : prefixProdi;
 }
 
-function defaultMetaPeriodeJadwal(jenisTes, urutanPeriode = 1) {
+const DEFAULT_JABATAN_KUPA = 'KUPA. Bahasa';
+const DEFAULT_NAMA_KUPA = 'Dwi Titi Maesaroh, S.Pd., M.Pd.';
+const DEFAULT_NIP_KUPA = '19890117 202406 2 002';
+
+function ekstrakTahunJadwal(items, fallbackTanggal) {
+  const years = (items || [])
+    .map(it => {
+      const iso = normalisasiTanggalIso(it?.tanggal);
+      const m = iso.match(/^(\d{4})-\d{2}-\d{2}$/);
+      return m ? parseInt(m[1], 10) : null;
+    })
+    .filter(Boolean);
+
+  if (years.length > 0) {
+    const freq = {};
+    years.forEach(y => { freq[y] = (freq[y] || 0) + 1; });
+    return String(
+      Object.keys(freq)
+        .map(Number)
+        .sort((a, b) => (freq[b] - freq[a]) || (b - a))[0]
+    );
+  }
+
+  const isoFb = normalisasiTanggalIso(fallbackTanggal);
+  const mFb = isoFb.match(/^(\d{4})-\d{2}-\d{2}$/);
+  return mFb ? mFb[1] : String(new Date().getFullYear());
+}
+
+function sesuaikanTahunJadwal(teks, tahunTarget) {
+  const s = normalisasiTeks(teks);
+  if (!s || !tahunTarget) return s;
+  // Hanya ubah tahun 2020-2099 agar nomor SK seperti NO.028/PL.7.KL/2012 tetap utuh
+  return s.replace(/(^|[^/])\b(20(?:2\d|[3-9]\d))\b/g, `$1${tahunTarget}`);
+}
+
+function sesuaikanTahunJadwalMultiline(teks, tahunTarget) {
+  const s = String(teks || '');
+  if (!s || !tahunTarget) return s;
+  return s.replace(/(^|[^/])\b(20(?:2\d|[3-9]\d))\b/g, `$1${tahunTarget}`);
+}
+
+function formatTanggalSuratSesuaiTahun(tanggalStr, tahunTarget) {
+  const iso = normalisasiTanggalIso(tanggalStr);
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m && tahunTarget) {
+    const maxHari = new Date(Number(tahunTarget), Number(m[2]), 0).getDate();
+    const hariAman = String(Math.min(Number(m[3]), maxHari)).padStart(2, '0');
+    return formatTanggalSuratIndo(`${tahunTarget}-${m[2]}-${hariAman}`);
+  }
+  return formatTanggalSuratIndo(tanggalStr);
+}
+
+function isPenandatanganLama(nama, nip) {
+  const n = normalisasiTeks(nama).toLowerCase();
+  const nipDigits = String(nip || '').replace(/\D+/g, '');
+  return n.includes('sektalonir') || n.includes('oscarini') || nipDigits === '197802122003122002';
+}
+
+function ambilPenandatanganAktif(periode = {}) {
+  const jabatan = normalisasiTeks(periode.jabatan_penandatangan) || DEFAULT_JABATAN_KUPA;
+  const namaRaw = normalisasiTeks(periode.nama_penandatangan);
+  const nipRaw = normalisasiTeks(periode.nip_penandatangan).replace(/^NIP\.?\s*/i, '');
+  const lama = isPenandatanganLama(namaRaw, nipRaw);
+  const nama = (!namaRaw || lama) ? DEFAULT_NAMA_KUPA : namaRaw;
+  const nip = (!nipRaw || lama) ? (nama === DEFAULT_NAMA_KUPA ? DEFAULT_NIP_KUPA : '') : nipRaw;
+  return { jabatan, nama, nip };
+}
+
+function defaultMetaPeriodeJadwal(jenisTes, urutanPeriode = 1, items = []) {
   const j = String(jenisTes || 'TOEFL').toUpperCase();
-  const tahun = new Date().getFullYear();
-  const today = new Date().toISOString().split('T')[0];
+  const tahun = ekstrakTahunJadwal(items, null);
+  const todayIso = new Date().toISOString().split('T')[0];
+  const mToday = todayIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const maxHari = mToday ? new Date(Number(tahun), Number(mToday[2]), 0).getDate() : 28;
+  const today = mToday
+    ? `${tahun}-${mToday[2]}-${String(Math.min(Number(mToday[3]), maxHari)).padStart(2, '0')}`
+    : todayIso;
 
   if (j === 'SSPECT') {
     return {
@@ -3819,9 +3892,9 @@ function defaultMetaPeriodeJadwal(jenisTes, urutanPeriode = 1) {
         `* Bila ada kelas yang belum ada di jadwal, dapat menghubungi UPA. Bahasa sesegera mungkin.`,
       kota_surat: 'Samarinda',
       tanggal_surat: today,
-      jabatan_penandatangan: 'KUPA. Bahasa',
-      nama_penandatangan: 'Sektalonir Oscarini Wati Bhakti, M.Pd',
-      nip_penandatangan: '19780212 200312 2 002'
+      jabatan_penandatangan: DEFAULT_JABATAN_KUPA,
+      nama_penandatangan: DEFAULT_NAMA_KUPA,
+      nip_penandatangan: DEFAULT_NIP_KUPA
     };
   }
 
@@ -3843,9 +3916,9 @@ function defaultMetaPeriodeJadwal(jenisTes, urutanPeriode = 1) {
       `* Bila ada kelas yang belum ada di jadwal, dapat menghubungi UPA. Bahasa sesegera mungkin.`,
     kota_surat: 'Samarinda',
     tanggal_surat: today,
-    jabatan_penandatangan: 'KUPA. Bahasa',
-    nama_penandatangan: 'Sektalonir Oscarini Wati Bhakti, M.Pd',
-    nip_penandatangan: '19780212 200312 2 002'
+    jabatan_penandatangan: DEFAULT_JABATAN_KUPA,
+    nama_penandatangan: DEFAULT_NAMA_KUPA,
+    nip_penandatangan: DEFAULT_NIP_KUPA
   };
 }
 
