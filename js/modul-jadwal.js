@@ -3623,6 +3623,34 @@ function formatTanggalSuratIndo(tanggalStr) {
   return info.tanggal || normalisasiTeks(tanggalStr) || '-';
 }
 
+function formatTanggalHariIniWITA(dateObj = new Date()) {
+  const namaBulan = [
+    '', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+  ];
+  try {
+    const parts = new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Makassar',
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric'
+    }).formatToParts(dateObj);
+    const day = parseInt(parts.find(p => p.type === 'day')?.value, 10);
+    const month = parseInt(parts.find(p => p.type === 'month')?.value, 10);
+    const year = parts.find(p => p.type === 'year')?.value;
+    if (day && month && namaBulan[month] && year) {
+      return `${day} ${namaBulan[month]} ${year}`;
+    }
+  } catch (_) {}
+
+  // Fallback UTC+8 (WITA) jika Intl timeZone tidak didukung
+  const wita = new Date(dateObj.getTime() + 8 * 3600 * 1000);
+  const d = wita.getUTCDate();
+  const m = wita.getUTCMonth() + 1;
+  const y = wita.getUTCFullYear();
+  return `${d} ${namaBulan[m] || m} ${y}`;
+}
+
 function normalisasiKodeLabRekap(ruangLab) {
   const u = normalisasiTeks(ruangLab).toUpperCase();
   if (u.includes('LAB B') || u === 'B') return 'LAB B';
@@ -4888,6 +4916,10 @@ async function bukaKembaliPeriodeArsip(periodeId) {
  * GENERATOR PDF REKAP JADWAL (GAYA POLNES: HIJAU #92D050 & KUNING #FFFF00)
  * ============================================================================ */
 
+const REKAP_PDF_CONFIG = {
+  posisiTtdDariKanan: 55 // jarak titik tengah blok TTD dari tepi kanan kertas A4 (210 - 55 = 155 mm)
+};
+
 function buildDocRekapJadwalPdf(periode, items) {
   if (!window.jspdf || typeof window.jspdf.jsPDF !== 'function') {
     throw new Error('Library jsPDF tidak terdeteksi.');
@@ -4909,13 +4941,23 @@ function buildDocRekapJadwalPdf(periode, items) {
   const GREEN = [146, 208, 80]; // #92D050
   const YELLOW = [255, 255, 0]; // #FFFF00
 
+  const tahunJadwal = ekstrakTahunJadwal(items, periode.tanggal_surat);
+  const judulPemberitahuan = sesuaikanTahunJadwal(
+    periode.judul_pemberitahuan || `PEMBERITAHUAN TES ${periode.jenis_tes} POLNES ${tahunJadwal}`,
+    tahunJadwal
+  );
+  const judulTabel = sesuaikanTahunJadwal(
+    periode.judul_tabel || `JADWAL TEST ${periode.jenis_tes} POLNES ${tahunJadwal}`,
+    tahunJadwal
+  );
+
   let cursorY = 15;
 
   // Header Surat (Halaman 1)
   doc.setTextColor(0, 0, 0);
   doc.setFont('times', 'bold');
   doc.setFontSize(14);
-  doc.text(normalisasiTeks(periode.judul_pemberitahuan || `PEMBERITAHUAN TES ${periode.jenis_tes} POLNES`), pageWidth / 2, cursorY, { align: 'center' });
+  doc.text(judulPemberitahuan, pageWidth / 2, cursorY, { align: 'center' });
   cursorY += 8;
 
   doc.setFont('times', 'normal');
@@ -4934,7 +4976,7 @@ function buildDocRekapJadwalPdf(periode, items) {
   cursorY += 1.5;
   doc.setFont('times', 'bold');
   doc.setFontSize(12);
-  doc.text(normalisasiTeks(periode.judul_tabel || `JADWAL TEST ${periode.jenis_tes} POLNES`), pageWidth / 2, cursorY, { align: 'center' });
+  doc.text(judulTabel, pageWidth / 2, cursorY, { align: 'center' });
   cursorY += 5.5;
 
   const groups = kelompokkanItemPerTanggal(items);
@@ -5028,6 +5070,8 @@ function buildDocRekapJadwalPdf(periode, items) {
       }
     });
 
+    const yellowColBounds = {};
+
     doc.autoTable({
       startY: cursorY,
       margin: { left: marginLeft, right: marginRight, top: 14, bottom: 13 },
@@ -5059,6 +5103,36 @@ function buildDocRekapJadwalPdf(periode, items) {
         4: { cellWidth: colWidths[4] },
         5: { cellWidth: colWidths[5] },
         6: { cellWidth: colWidths[6] }
+      },
+      didDrawCell: (data) => {
+        if ((data.section === 'head' || data.section === 'body') && (data.column.index === 3 || data.column.index === 5)) {
+          const cIdx = data.column.index;
+          const yTop = data.cell.y;
+          const yBottom = data.cell.y + data.cell.height;
+          if (!yellowColBounds[cIdx]) {
+            yellowColBounds[cIdx] = {
+              x: data.cell.x,
+              w: data.cell.width,
+              top: yTop,
+              bottom: yBottom
+            };
+          } else {
+            if (yTop < yellowColBounds[cIdx].top) yellowColBounds[cIdx].top = yTop;
+            if (yBottom > yellowColBounds[cIdx].bottom) yellowColBounds[cIdx].bottom = yBottom;
+          }
+        }
+      },
+      didDrawPage: () => {
+        doc.setFillColor(YELLOW[0], YELLOW[1], YELLOW[2]);
+        doc.setDrawColor(0, 0, 0);
+        doc.setLineWidth(0.25);
+        doc.setLineCap('butt');
+        [3, 5].forEach(cIdx => {
+          const b = yellowColBounds[cIdx];
+          if (!b) return;
+          doc.rect(b.x, b.top, b.w, b.bottom - b.top, 'FD');
+          delete yellowColBounds[cIdx];
+        });
       }
     });
 
@@ -5089,19 +5163,19 @@ function buildDocRekapJadwalPdf(periode, items) {
   });
 
   const ttdY = blockY + 8;
-  const centerX = pageWidth / 2;
+  const ttdCenterX = pageWidth - REKAP_PDF_CONFIG.posisiTtdDariKanan;
   const kota = normalisasiTeks(periode.kota_surat) || 'Samarinda';
-  const tglSurat = formatTanggalSuratIndo(periode.tanggal_surat);
+  const tglSurat = formatTanggalHariIniWITA();
   const jabatan = normalisasiTeks(periode.jabatan_penandatangan) || 'KUPA. Bahasa';
   const namaTTD = normalisasiTeks(periode.nama_penandatangan);
   const nipClean = normalisasiTeks(periode.nip_penandatangan).replace(/^NIP\.?\s*/i, '');
 
   doc.setFont('times', 'normal');
   doc.setFontSize(9.5);
-  doc.text(`${kota}, ${tglSurat}`, centerX, ttdY, { align: 'center' });
-  doc.text(jabatan, centerX, ttdY + 6, { align: 'center' });
-  if (namaTTD) doc.text(namaTTD, centerX, ttdY + 22, { align: 'center' });
-  if (nipClean) doc.text(`NIP ${nipClean}`, centerX, ttdY + 27, { align: 'center' });
+  doc.text(`${kota}, ${tglSurat}`, ttdCenterX, ttdY, { align: 'center' });
+  doc.text(jabatan, ttdCenterX, ttdY + 6, { align: 'center' });
+  if (namaTTD) doc.text(namaTTD, ttdCenterX, ttdY + 22, { align: 'center' });
+  if (nipClean) doc.text(`NIP ${nipClean}`, ttdCenterX, ttdY + 27, { align: 'center' });
 
   return doc;
 }
@@ -5144,8 +5218,11 @@ function unduhPdfRekapJadwal() {
     alert('Belum ada jadwal di periode ini untuk diunduh.');
     return;
   }
-  const doc = stateRekapJadwal.pdfDoc || buildDocRekapJadwalPdf(periode, stateRekapJadwal.itemList);
-  const slug = normalisasiTeks(periode.nama_periode).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const doc = buildDocRekapJadwalPdf(periode, stateRekapJadwal.itemList);
+  stateRekapJadwal.pdfDoc = doc;
+  const tahunJadwal = ekstrakTahunJadwal(stateRekapJadwal.itemList, periode.tanggal_surat);
+  const namaPeriodePdf = sesuaikanTahunJadwal(periode.nama_periode, tahunJadwal);
+  const slug = normalisasiTeks(namaPeriodePdf).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
   doc.save(`Rekap_Jadwal_${stateRekapJadwal.jenisTes}_${slug || 'Polnes'}.pdf`);
 }
 
